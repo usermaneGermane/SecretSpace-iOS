@@ -79,7 +79,7 @@ tested on Linux without a Mac or phone.
   `Tests/SecretSpaceCoreTests/vectors.json` is that data, and the Swift tests
   must reproduce every byte of it.
 - `tools/make_merge_vectors.py` does the same for the merge, entry history,
-  the change log and moves (`merge-vectors.json`, 169 merges and every way to
+  the change log and moves (`merge-vectors.json`, 170 merges and every way to
   resolve each), with counters in place of the clock and fresh ids on both
   sides, so every value is compared exactly.
 - `tools/check_on_pc.py` goes the other way: the PC's code opens what the

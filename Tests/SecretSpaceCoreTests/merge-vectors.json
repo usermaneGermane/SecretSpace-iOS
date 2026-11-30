@@ -39301,6 +39301,136 @@
       "site": "Steady",
       "username": "me",
       "password": "same"
+     },
+     {
+      "site": "Bank",
+      "username": "me",
+      "password": "base-pw",
+      "updated_at": "2026-01-01T00:00:00Z",
+      "archived_at": "2026-01-02T00:00:00Z",
+      "id": "e",
+      "history": [
+       {
+        "site": "Bank",
+        "username": "me",
+        "password": "older",
+        "replaced_at": "2025-12-01T00:00:00.000000Z",
+        "changed": [
+         "password"
+        ],
+        "rid": "7ecdaa1dc0516942"
+       }
+      ]
+     }
+    ]
+   },
+   "local": {
+    "accounts": [
+     {
+      "id": "s",
+      "site": "Steady",
+      "username": "me",
+      "password": "same"
+     },
+     {
+      "site": "Bank",
+      "username": "me",
+      "password": "base-pw",
+      "updated_at": "2026-01-01T00:00:00Z",
+      "archived_at": "2026-01-02T00:00:00Z",
+      "id": "e",
+      "history": [
+       {
+        "site": "Bank",
+        "username": "me",
+        "password": "older",
+        "replaced_at": "2025-12-01T00:00:00.000000Z",
+        "changed": [
+         "password"
+        ],
+        "rid": "7ecdaa1dc0516942"
+       }
+      ]
+     }
+    ]
+   },
+   "remote": {
+    "accounts": [
+     {
+      "id": "s",
+      "site": "Steady",
+      "username": "me",
+      "password": "same"
+     }
+    ]
+   },
+   "accounts": [
+    {
+     "id": "s",
+     "site": "Steady",
+     "username": "me",
+     "password": "same"
+    }
+   ],
+   "conflicts": [],
+   "stats": {
+    "new": 0,
+    "updated": 0,
+    "archived": 0,
+    "removed": 1,
+    "unchanged": 1,
+    "push": 0,
+    "history_in": 0,
+    "history_out": 0,
+    "extra_in": 0,
+    "extra_out": 0
+   },
+   "extra": {},
+   "summary": "1 removed",
+   "needs_push": false,
+   "changed": true,
+   "resolved": {
+    "local": {
+     "accounts": [
+      {
+       "id": "s",
+       "site": "Steady",
+       "username": "me",
+       "password": "same"
+      }
+     ]
+    },
+    "remote": {
+     "accounts": [
+      {
+       "id": "s",
+       "site": "Steady",
+       "username": "me",
+       "password": "same"
+      }
+     ]
+    },
+    "both": {
+     "accounts": [
+      {
+       "id": "s",
+       "site": "Steady",
+       "username": "me",
+       "password": "same"
+      }
+     ]
+    }
+   },
+   "name": "archived here, gone there"
+  },
+  {
+   "base": {
+    "accounts": [
+     {
+      "id": "s",
+      "site": "Steady",
+      "username": "me",
+      "password": "same"
      }
     ]
    },

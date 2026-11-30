@@ -195,6 +195,8 @@ specials = [
      vault_of(STEADY, future={"v": 2}, theirs="r", both={"same": 2}, gone={"x": 1})),
     ("needs a newer app", vault_of(STEADY), vault_of(STEADY, needs_app={"level": 2, "windows": "5.0"}),
      vault_of(STEADY, needs_app={"level": 3, "android": "1.2"})),
+    ("archived here, gone there", vault_of(STEADY, op("archive", base_entry, "l")),
+     vault_of(STEADY, op("archive", base_entry, "l")), vault_of(STEADY)),
     ("needs junk", vault_of(STEADY), vault_of(STEADY, needs_app={"level": True}),
      vault_of(STEADY, needs_app={"level": "2"})),
 ]
