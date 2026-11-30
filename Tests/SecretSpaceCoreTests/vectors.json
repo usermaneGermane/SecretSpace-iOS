@@ -163,7 +163,7 @@
    "username": "alex",
    "password": "lab-pass-1",
    "secret_key": "iTLukkqiyI1TNqS3QC2VgA==",
-   "sealed": "U1NLNAIBAAAAQAEB7NDyy35cAYPAGnHLHKgBOwzoxp8DH1V9JrK61JNhvMYuaEqLIdwaK0fMf2X42v1Xk8C3LzqgXZKpuBhVslXkLSWvn/fM0Zs1dWR0gBaejWgK9AP8rzRgSxB/JwvOqkiY474Ici+VWCtdTXCP04/DqUz1NLBi2HBw2wJLgxhSC3pUITinVJC3CCh5LjgxSDgsXcAVrt2R1A2SsFeSGiJTer8k7/E0fyShD1dhufFCSXcqY9CdVLE/xSn31HD7gHlOMJPM7FqAqDsOmYtlMPOPjHJm6ZnkAbAqX8jNkStbHBkHeAUIcH/pJZq7WxkJyKrmQ+9NCglcrNmvy48vcxaq5YBozHaFFnhwUxkK8SH3koIslzbAnm3/Yi7Bjqgx3H4Ao1wnGNaIqlKQkR4T+aEh",
+   "sealed": "U1NLNAIBAAAAQAEB7NDyy35cAYPAGnHLHKgBO0QPRtUCtDY4YPe89zc+T0yq+fpqbh7BDCybiviTsiU4aniJ4VeFyQLuWPxpJC2RtSyWTaP+eQPulyngH1kTakppuQodpJOPCeLfXDtFhmIngkFmi8J+rulMjPXH7Fr1xaWkbZs+6ldcvhP1XqJP2pkwqOB+Qle7D4j8qW4ucQFfoSnctf8b/jvf57gK2q52LVkuuEV19TPp0l0X8S1jXEUeO+hUMFS0Cr32UlSipG4tVHad2QlrscSuT1VwECd7Jy3GmNT1I5rnaezAFMCU2/BEu93mDHElmKBhvJxgXBqGMB4kAybeLqR8c5PquRkuRF4vAdMUB1bETPQUSDmmhK82b1+rwAHF7fwK7WRK8QDvGZlpJ0XkknqP1uWcVBO/",
    "format": 2,
    "login_key": "kifvBFd3UtqWmWmzmnjtshotSpaWABNgI5sSdpC+NMo=",
    "keyset": {
@@ -205,7 +205,7 @@
    "username": "alex",
    "recovery_key": "VyHAD0U6uXtfuA5A7vQJTmm6MIpc7tLSOPUhHtvYn7I=",
    "recovery_key_old": "EzE6uesN3Dgo0VgVXqxSSOxdlOgtMow1xDECfVl8AJM=",
-   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALwahLwkehA9mUtvvhSXtAn+vCKdpwYLoCLT+4U6WukzgOKbE6CWfbpwpwrs9z6Zbzyb2UWhGYzaohO57cVqBOnrUgsN8RIX1RZL3+/+AFzzNZvz0djN3AWOcaOwEPEssCCmvPmOvFquYaMaAaLQCUyNzhU2bDpaVs5oOPZHR8YDf5a7x3fn7zn7nR91AIBCd4Q1FVksdXCAMuFjboKgSbkEAWSrppMq+RVucXO6w7Bbwwi//1zf0rXO1mxHQhk1OsfmBCdbCRDjw8egz5pmyvhByvNQ4f1JwkfHB33Ob2mao9ZpK99lsmmIr5bHRhix39Kng26/7M0z7TWf7IpsOP/Nx0a95vGW1ortRUnbm7d/RAU4pAhy7pLYpYJ34z/Z",
+   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHi4rU+M8oblSbm5/n6N84/R86qUXZ2v9gbOYiVR+VeXU186RT/b6XMU/OCn2bJjXD50CxaZoQvmMCq6Xj95SG31yZGIA83UjK6UVZ3WJOrwaa7gcjcj5x+Z08/WuRRYR+gK+ekUj1WY/ngRYMyxeksL1RhnYwbPT7eTqqHjh9QlPwNJYJJAE+iPk/kdJHxAhZDRl6pUj5wCUB/oqDoJkH3mAjA/oupxFeJSq6bUD5LNzaVEP3iYTYuvwg602OkQeNBDvNGJLgohsu5EXYs0U++0oD1io/2p1vRYZeuhU05okSCe7Vy5W6vEarSGpYx3ehVLQRxjGO1GOA2RfLFVRNgJD8jjwCkXuKa8uUIkOUB1+yf4X0LMTcc12xg6EY5C",
    "keyset": {
     "x25519_private": "G0yY4cetOygNNpFZxRjjOXFBggsbP0oR3zEQ32iuclk=",
     "personal_vault_key": "RJSqLYFlBzHrrVTXasDZGQIEVFVA2/qFntd69luCm1M=",
@@ -219,7 +219,7 @@
    "username": "alex",
    "recovery_key": "7HuU1f+Uu37CEwIgLSoi+Cak09yqBMihkoYDg1VXyN4=",
    "recovery_key_old": "Z28wwWI8Jr2gG9i8CWQyXjs4pKkbQtZEnMPoI4Sp0H8=",
-   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAd6UIgI0fNYjVGusGoNDPUJscBbEiMX1rXc9nlcML+OgQ/kSqg2WRFGQBNB3cP8jT08mZ7aZQg6HIbuW7GvN5N2Sboq/sKC7xraW80oE9det3CCnjs4qp79petV+/c2G8FLl0VUYXU0WzBCXMa93VNUsCI5Vv++7YrPHu/U9/6MOD5e4dVznunYv/Oip5HU5Ha9SsZDJC4SKwDFnP8QETwIdmgda9MyiXJjnqgSGY0dbUTrgYCvhI8/f0t0FlJh2PQ6spuibqIyBWYxMJPE+32lKeXWBYgNjkySfobksyK1sve4zVlw9ODC9NQoqbaCmOPTT1A7PqBeQRXCRWWxw7ECXZiImHD/EWX+LJnlV1I0ELCqqqh7a7jCkKLyU7oS",
+   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlFLHSOXenI1HRXHoxGXooUuUEvHd20X6jFOq2pnux2yHDcTXHjjZaeGjzVBwioLRXNwVXW3+3TmLRuXX7+mk/WtNS1PVU+ujrx3xkF7QLZK3rPxJLf+bFQPJzdK/tVyD1I5bnKAKp5LJm/NOoOrNJNxIsFjsr5iVW9zCd8z7/hvJ0GjaG9U+Nnnc71JQ0Nns0V0NIkiGN/5nMyjX488//Za22S7+nazB1PByIuUhVwdkK0DzgKEQrOlluufslGrswvJAbtoxMN9saZ7NDSQYuKDtMMhexi/Vn/ktVx9MJ609aurvHVmVhBxYeA7C/PO7jpDedejeDNUoe9IfIqzcJ8Yqo8pmArMSrtvNEu+WYO33wflxQwD/GbMlGmDM0K",
    "keyset": {
     "x25519_private": "RJSqLYFlBzHrrVTXasDZGQIEVFVA2/qFntd69luCm1M=",
     "personal_vault_key": "1ix132AiHFawKEBNMt3tS8OCoYohIsbUc+6UiVzOJHs=",
@@ -233,7 +233,7 @@
    "username": "alex",
    "recovery_key": "r07i3aPJO5lJpxqqa2gmhNbe9v+Bn0UCFTgT5gJFvXU=",
    "recovery_key_old": "i/GQJmbAI/dRWv6zVth1K6EtzNBSUpbC+TxOx6igH64=",
-   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKfG23mft7CKK1C52IWp73oVyXXjDt4EEu1e+cw5PlKaNEPGhe7kwdA24+yZKrSaIgV8gcoWCzRepwnsgEdTo3duTXeDTYPXvrt4qtaJv2zomcbTHz9y9YwKh26/Osn+zaUFiqfWNfI12IOq/aUXaWwxeOaGWTJUfH+vuIAqCdB9U42rCz5sLfbbqDdOmxa2mbM/H48ST6R4zbN/NLppNhlOEEfEIGoQiiqpFiceDBF8az2oQgNH8bP/RVpGzdZf/GtS/hRrHkMnh78NlbITDjvL2MtnPulhZjx27N+3+CLcJ4qk1jD8rXb20YWuKQ2oEI/Htj5sT9B6iGxs3pUxnG39Bxl1VfwvuYWj6ex5U5iq+5U0NsJwk8QZ4rJFGiFy",
+   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPajsgCR67/eWrBCc5CVzp0rVugMutAUnbzqwNEtceiC1G13REYLsAOqgbwk8/5WqSmgDVvdsvN/V8sGeFnhZ2Bbkj3w5RZ1fl95HCb9/G1xSX+sBzLVfPdasDvvLPQs5luVjIFZpHOK3kTgAPwISxLdZuyTM3WFXLKEF1D/Y2HYVT/MiUmFJikqYRMjK/uoku7DA1kUxQ4EVM7oyVOr2Yv/GgRb25dImKzJSl7jjCBNIwCbTjgRk1+EM17VoRHTMi3nv3fBZXreLYw3YgPfBGAEcoWNrV9C1O3KG2/bd2cWiLKsqo3j0UDcYbQLMbaoF1x9sIXLZsEsDgZ4zLm8T46arhfEcXwvFnrnAgtC3PfqKUBw48KVtBx55Htgzcet",
    "keyset": {
     "x25519_private": "1ix132AiHFawKEBNMt3tS8OCoYohIsbUc+6UiVzOJHs=",
     "personal_vault_key": "WyNG/vbaBwimcWdJyLnD/xQ2oDkYzj3DwNYTz+lOALA=",
@@ -262,8 +262,8 @@
    "vault_id": "HJ1RUtMkMS6JadPdJgSJzA==",
    "vault_key": "6l4tH7PIwwNjDM9h3/ZuvVF0XutjwNljVjMC9RSN14U=",
    "member": "alex",
-   "wrapped": "AsyaSzMp03dvgNpvDSRNp/rDJKfs3NeFmN8e9M+N4dpvzWIzCprRFM3q5za1bTvKqlr10kzI9TzX65+ogGtx+jTqUytVfhmDeHTYVdWELXGXE9NU3HuKpsowL12C",
-   "blob": "U1NWNAEcnVFS0yQxLolp090mBInMAAAAB5Ft85DAHhy0QWpjeF21scQKhk76C4TtJAQikdL7DMN6fjb8fwtBsE1Y4D03e2CRcIi9KxvxRhYKozpOgewo3vn/dkNkxMosrwRn8WuYaqCQMTc1oHi48oQB4lIhjyHw14ykBzH2HJQ4Q1YdwURiHzuWZ+MOa+av1zscFBmZDlAXITfaUeLzI+od+NApspgJvN60kOZqc8gBAFgQkyq70tKqYMsIRaJamlsgzPmLGEFhJJRMXw==",
+   "wrapped": "AvOypFRcexa8N/cmauO/SXqjsNXNvVt2fobqBjZA76x7CpFCtZT74nAo8+56tX1OG2BopORHqx+xBFQCHYWLigHBBWUjb22TrnYHNO77LJFBnY6GDQYn8kurTgN1",
+   "blob": "U1NWNAEcnVFS0yQxLolp090mBInMAAAAB8O5bDh4LlTCGkTR5tyVwP2Wwa0vobA+XaBV7jfcdVXbHHIe3bGo/pPP31uRFTYOECS4OSpn6qKIQRR+B1kfyJtI/ll+wKhlBPtuH5P6mwHCtOQZoJABVYqsRmpv3XrKhGq/1Zss7xblEG0hqffpbLgsPijjOV1lUqUfsxkjXrJtzpnE1R4CUFmjcQXV8wx3HHWH3N93ehLpHH7Ymdah7jPEDQmGF8P5F6ayxvpdpUsaF6XO9Q==",
    "key_generation": 7,
    "data": {
     "accounts": [
@@ -280,15 +280,15 @@
     }
    },
    "name": "Wörk ✓",
-   "sealed_name": "NwRsWg1qsJV1LLM145QkjqOdaIiCBpbJrHu/48aCEQ1TRTcRww=="
+   "sealed_name": "6rgw/xbbQOXNZ926olEdLXVo1+5tJzHTvR/UO3WT1SO5mQU5XQ=="
   },
   {
    "format": 1,
    "vault_id": "HJ1RUtMkMS6JadPdJgSJzA==",
    "vault_key": "6l4tH7PIwwNjDM9h3/ZuvVF0XutjwNljVjMC9RSN14U=",
    "member": "alex",
-   "wrapped": "ATomCRSoCVVi+QOXs/oBVpW79PtG0azXDE53sajiBq8BgpOQYRzh1tPFW3s0IvRKV7A63T2pBBbloN1Ihu6Oj9wDohJZSdBx9sv2mzS7cvnRTvWbFxjnj+jm2SMC",
-   "blob": "UE1WMwEcnVFS0yQxLolp090mBInMAAAAB2q2g6rHUOvHB8Jhfr57vmTxKvnrix/ngfqjb7nvIsJCtUUMJ4rD9b9Mr3SlRJY1DtWilOcIWZl70BNz/7VGntiLaDFktuXl1p2zXc9cGib6w4ECF0hmeFQg6ZglxlNQrMs1YaTdUWjNsKKGGrwEWiJpkFrSyE30wxtZbzcWO53jh+bnyKt3DytCo5usfF9t62oFz0vHztJ47/yXiGppsFhrWqA9pC1omUpcFnM1g1ReIlq9TA==",
+   "wrapped": "Acf978u3604UFIRi5lBTrm9N2EIMX4IPlQSRnt3b/dZl/lqc+Sxf8BZGjXAnCRJYEzQmpQDBOqkMnNGCYkVM0aP6Me0RSI+aPiwAehsowM70b5qsGSwadtmzEPhe",
+   "blob": "UE1WMwEcnVFS0yQxLolp090mBInMAAAAB3VHkXo86Z/C8XbKQH+fHdmE+grMpzBYfNcV8tlw91+dN7QGHSGFe5eQebot/UTPMrdOm3sFqjZzPdoJDxTD5WR8hYiXVjFZIFIs2zP0Q7Gybgq9uwgH8Vi07n/NgvSL2kdSZNOH4oIkdx+hDTcWCM97Sd8QYv0un3U8rbokLz84nauMTeyS7p9uHoYTWKZo0TGEvr5/N14H8iWvdI9SVm7n/pgflfwXYu6vo6Owg7dwIDblxw==",
    "key_generation": 7,
    "data": {
     "accounts": [
@@ -305,7 +305,7 @@
     }
    },
    "name": "Wörk ✓",
-   "sealed_name": "gaCm+7cUP25qmY6eMswv3ir2AX7JKN4ZOtr+Meo8gRPkHe4+OQ=="
+   "sealed_name": "4EDWRFEDHNYMZSGwtiUCfMIOEMKmUv+4j5PcXlVMw+4Xen4OIA=="
   }
  ],
  "completed_keyset": {
@@ -389,5 +389,506 @@
    "plain": "\"ctl \\u0000\\u0001\\u001f\\u007f tab\\t \\\"q\\\" \\\\ / end\"",
    "sorted": "\"ctl \\u0000\\u0001\\u001f\\u007f tab\\t \\\"q\\\" \\\\ / end\""
   }
+ ],
+ "key_messages": [
+  {
+   "vault_hex": "1c9d5152d324312e8969d3dd260489cc",
+   "generation": 0,
+   "member": "alex",
+   "wrapped": "AvOypFRcexa8N/cmauO/SXqjsNXNvVt2fobqBjZA76x7CpFCtZT74nAo8+56tX1OG2BopORHqx+xBFQCHYWLigHBBWUjb22TrnYHNO77LJFBnY6GDQYn8kurTgN1",
+   "signer": "alex",
+   "message": "WyJTZWNyZXRTcGFjZTQgdmF1bHQga2V5IiwiMWM5ZDUxNTJkMzI0MzEyZTg5NjlkM2RkMjYwNDg5Y2MiLDAsImFsZXgiLCJjNDM2YTExY2EzMTFkNTE1MDNkMDA1OWE5Njc4ZTY3MDY5MDUzYmQ0NjE1ZTAyZDEwNDNlOTEzM2ZjZmI3Mjc2IiwiYWxleCJd",
+   "signature": "1cLeGWqJV18AHiqOYK6+UZNxudaM6ABqLAdeHVsFVeLqPiki52qh7EBXmPGRg0/R1LqDjzdliQSllTg8Et6gBg=="
+  },
+  {
+   "vault_hex": "1c9d5152d324312e8969d3dd260489cc",
+   "generation": 7,
+   "member": "maria",
+   "wrapped": "AvOypFRcexa8N/cmauO/SXqjsNXNvVt2fobqBjZA76x7CpFCtZT74nAo8+56tX1OG2BopORHqx+xBFQCHYWLigHBBWUjb22TrnYHNO77LJFBnY6GDQYn8kurTgN1",
+   "signer": "alex",
+   "message": "WyJTZWNyZXRTcGFjZTQgdmF1bHQga2V5IiwiMWM5ZDUxNTJkMzI0MzEyZTg5NjlkM2RkMjYwNDg5Y2MiLDcsIm1hcmlhIiwiYzQzNmExMWNhMzExZDUxNTAzZDAwNTlhOTY3OGU2NzA2OTA1M2JkNDYxNWUwMmQxMDQzZTkxMzNmY2ZiNzI3NiIsImFsZXgiXQ==",
+   "signature": "1L+nF9QrcvqaDgYrClIkwBIkVomhrGfk9VcpODxvDG8DRHZnDaOBGOU1Jud1Q/ESn1o39pYkzp4PseRp8eQcCw=="
+  },
+  {
+   "vault_hex": "1c9d5152d324312e8969d3dd260489cc",
+   "generation": 4294967295,
+   "member": "bob.smith-2",
+   "wrapped": "AvOypFRcexa8N/cmauO/SXqjsNXNvVt2fobqBjZA76x7CpFCtZT74nAo8+56tX1OG2BopORHqx+xBFQCHYWLigHBBWUjb22TrnYHNO77LJFBnY6GDQYn8kurTgN1",
+   "signer": "Ann Lee",
+   "message": "WyJTZWNyZXRTcGFjZTQgdmF1bHQga2V5IiwiMWM5ZDUxNTJkMzI0MzEyZTg5NjlkM2RkMjYwNDg5Y2MiLDQyOTQ5NjcyOTUsImJvYi5zbWl0aC0yIiwiYzQzNmExMWNhMzExZDUxNTAzZDAwNTlhOTY3OGU2NzA2OTA1M2JkNDYxNWUwMmQxMDQzZTkxMzNmY2ZiNzI3NiIsIkFubiBMZWUiXQ==",
+   "signature": "PWZRG/xKW6ZUhjukqvqYtXeLHgM1yETA5FqVQzq9m/XYNFukUcP6hfk/EANgSYx1qI3FjveZQVFsFipMVDs4Bg=="
+  },
+  {
+   "vault_hex": "1c9d5152d324312e8969d3dd260489cc",
+   "generation": 0,
+   "member": "alex",
+   "wrapped": "Acf978u3604UFIRi5lBTrm9N2EIMX4IPlQSRnt3b/dZl/lqc+Sxf8BZGjXAnCRJYEzQmpQDBOqkMnNGCYkVM0aP6Me0RSI+aPiwAehsowM70b5qsGSwadtmzEPhe",
+   "signer": "alex",
+   "message": "WyJQYXNzTWFuMyB2YXVsdCBrZXkiLCIxYzlkNTE1MmQzMjQzMTJlODk2OWQzZGQyNjA0ODljYyIsMCwiYWxleCIsIjlhODFlYWIxZmYwODBiMTYyYzdiYmE4Y2I3ZDFhOGRiODE1YmY5N2M2MjkwMzQ0OTVjZWRhYWVhMjhmMDgyZWMiLCJhbGV4Il0=",
+   "signature": "Cj4hCnd4/3tjC50omx4OQu2oNmVu5X/PXsv/AtPXLt/OM//3aGi7AKEiWKFz4lYbNkRFGFAjZO2XsU2eMATcDQ=="
+  },
+  {
+   "vault_hex": "1c9d5152d324312e8969d3dd260489cc",
+   "generation": 7,
+   "member": "maria",
+   "wrapped": "Acf978u3604UFIRi5lBTrm9N2EIMX4IPlQSRnt3b/dZl/lqc+Sxf8BZGjXAnCRJYEzQmpQDBOqkMnNGCYkVM0aP6Me0RSI+aPiwAehsowM70b5qsGSwadtmzEPhe",
+   "signer": "alex",
+   "message": "WyJQYXNzTWFuMyB2YXVsdCBrZXkiLCIxYzlkNTE1MmQzMjQzMTJlODk2OWQzZGQyNjA0ODljYyIsNywibWFyaWEiLCI5YTgxZWFiMWZmMDgwYjE2MmM3YmJhOGNiN2QxYThkYjgxNWJmOTdjNjI5MDM0NDk1Y2VkYWFlYTI4ZjA4MmVjIiwiYWxleCJd",
+   "signature": "BBPNJknbbwiDCIByD+LKu6HA+nYR/nn038FyA2G9/Wra+ZNvB1oHjdr78mQYanDbOv/kwzEjMr02SWeIJ1toCQ=="
+  },
+  {
+   "vault_hex": "1c9d5152d324312e8969d3dd260489cc",
+   "generation": 4294967295,
+   "member": "bob.smith-2",
+   "wrapped": "Acf978u3604UFIRi5lBTrm9N2EIMX4IPlQSRnt3b/dZl/lqc+Sxf8BZGjXAnCRJYEzQmpQDBOqkMnNGCYkVM0aP6Me0RSI+aPiwAehsowM70b5qsGSwadtmzEPhe",
+   "signer": "Ann Lee",
+   "message": "WyJQYXNzTWFuMyB2YXVsdCBrZXkiLCIxYzlkNTE1MmQzMjQzMTJlODk2OWQzZGQyNjA0ODljYyIsNDI5NDk2NzI5NSwiYm9iLnNtaXRoLTIiLCI5YTgxZWFiMWZmMDgwYjE2MmM3YmJhOGNiN2QxYThkYjgxNWJmOTdjNjI5MDM0NDk1Y2VkYWFlYTI4ZjA4MmVjIiwiQW5uIExlZSJd",
+   "signature": "bLggiuhBmbCjlOBltWzmgFCpQ5K4IATVvsvS/WjcWgj+H6Th++Fkh4auFWQl/zwm85WBRCVpWxii0T3gNPQZCA=="
+  }
+ ],
+ "secret_store": [
+  {
+   "username": "alex",
+   "password": "lab-pass-1",
+   "secret": "WNwzsGbwKP4rjtf3/gQ8OA==",
+   "record": {
+    "scheme": "password",
+    "v": 2,
+    "salt": "sLFyEJiC3tRkBmSmVx3vkw==",
+    "nonce": "bo9YE48USHMbRYhA",
+    "passes": 1,
+    "memory_kib": 64,
+    "lanes": 1,
+    "sealed": "K7bk3TYwuZYxzYpn0QHptf2IpdKA2S9XQdAbj/TAslM="
+   }
+  },
+  {
+   "username": "Mária",
+   "password": "ﬁancé Ω",
+   "secret": "F2zNHuqH3yAvkr9ubbfpaQ==",
+   "record": {
+    "scheme": "password",
+    "v": 2,
+    "salt": "nGGzAnMqsiOEkC6zRPdYeg==",
+    "nonce": "XlENd1Zn86CkHSMm",
+    "passes": 1,
+    "memory_kib": 64,
+    "lanes": 1,
+    "sealed": "WId7bv5HNYdpePW2pgQnTEaWwhETykTcB2i3qRuHye0="
+   }
+  }
+ ],
+ "totp": [
+  {
+   "stored": "JBSWY3DPEHPK3PXP",
+   "digits": 6,
+   "period": 30,
+   "algorithm": "SHA1",
+   "key": "SGVsbG8h3q2+7w==",
+   "codes": [
+    [
+     0,
+     "282760",
+     30
+    ],
+    [
+     59,
+     "996554",
+     1
+    ],
+    [
+     1111111109.5,
+     "071271",
+     1
+    ],
+    [
+     1234567890,
+     "742275",
+     30
+    ],
+    [
+     2000000000,
+     "890699",
+     10
+    ],
+    [
+     20000000000,
+     "752434",
+     10
+    ]
+   ]
+  },
+  {
+   "stored": "jbsw y3dp-ehpk 3pxp====",
+   "digits": 6,
+   "period": 30,
+   "algorithm": "SHA1",
+   "key": "SGVsbG8h3q2+7w==",
+   "codes": [
+    [
+     0,
+     "282760",
+     30
+    ],
+    [
+     59,
+     "996554",
+     1
+    ],
+    [
+     1111111109.5,
+     "071271",
+     1
+    ],
+    [
+     1234567890,
+     "742275",
+     30
+    ],
+    [
+     2000000000,
+     "890699",
+     10
+    ],
+    [
+     20000000000,
+     "752434",
+     10
+    ]
+   ]
+  },
+  {
+   "stored": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+   "digits": 6,
+   "period": 30,
+   "algorithm": "SHA1",
+   "key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=",
+   "codes": [
+    [
+     0,
+     "755224",
+     30
+    ],
+    [
+     59,
+     "287082",
+     1
+    ],
+    [
+     1111111109.5,
+     "081804",
+     1
+    ],
+    [
+     1234567890,
+     "005924",
+     30
+    ],
+    [
+     2000000000,
+     "279037",
+     10
+    ],
+    [
+     20000000000,
+     "353130",
+     10
+    ]
+   ]
+  },
+  {
+   "stored": "otpauth://totp/Bank:me?secret=JBSWY3DPEHPK3PXP&issuer=Bank",
+   "digits": 6,
+   "period": 30,
+   "algorithm": "SHA1",
+   "key": "SGVsbG8h3q2+7w==",
+   "codes": [
+    [
+     0,
+     "282760",
+     30
+    ],
+    [
+     59,
+     "996554",
+     1
+    ],
+    [
+     1111111109.5,
+     "071271",
+     1
+    ],
+    [
+     1234567890,
+     "742275",
+     30
+    ],
+    [
+     2000000000,
+     "890699",
+     10
+    ],
+    [
+     20000000000,
+     "752434",
+     10
+    ]
+   ]
+  },
+  {
+   "stored": "otpauth://TOTP/x?SECRET=jbswy3dpehpk3pxp&digits=8&period=60&algorithm=sha-256",
+   "digits": 8,
+   "period": 60,
+   "algorithm": "SHA256",
+   "key": "SGVsbG8h3q2+7w==",
+   "codes": [
+    [
+     0,
+     "96023015",
+     60
+    ],
+    [
+     59,
+     "96023015",
+     1
+    ],
+    [
+     1111111109.5,
+     "83444909",
+     31
+    ],
+    [
+     1234567890,
+     "45806924",
+     30
+    ],
+    [
+     2000000000,
+     "47926964",
+     40
+    ],
+    [
+     20000000000,
+     "24999434",
+     40
+    ]
+   ]
+  },
+  {
+   "stored": "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA512&digits=7",
+   "digits": 7,
+   "period": 30,
+   "algorithm": "SHA512",
+   "key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=",
+   "codes": [
+    [
+     0,
+     "4125165",
+     30
+    ],
+    [
+     59,
+     "9342147",
+     1
+    ],
+    [
+     1111111109.5,
+     "3049338",
+     1
+    ],
+    [
+     1234567890,
+     "6671578",
+     30
+    ],
+    [
+     2000000000,
+     "6464532",
+     10
+    ],
+    [
+     20000000000,
+     "9481994",
+     10
+    ]
+   ]
+  },
+  {
+   "stored": "otpauth://totp/x?secret=JBSW%20Y3DP+EHPK3PXP&digits=&period=15",
+   "digits": 6,
+   "period": 15,
+   "algorithm": "SHA1",
+   "key": "SGVsbG8h3q2+7w==",
+   "codes": [
+    [
+     0,
+     "282760",
+     15
+    ],
+    [
+     59,
+     "143627",
+     1
+    ],
+    [
+     1111111109.5,
+     "889405",
+     1
+    ],
+    [
+     1234567890,
+     "434379",
+     15
+    ],
+    [
+     2000000000,
+     "476962",
+     10
+    ],
+    [
+     20000000000,
+     "941843",
+     10
+    ]
+   ]
+  }
+ ],
+ "totp_errors": [
+  {
+   "stored": "JBSW1Y3DP8EHPK3PXP",
+   "error": "A 2FA secret uses only the letters A-Z and the digits 2-7; this one also has '1' '8'."
+  },
+  {
+   "stored": "JBSWY3DPEHPK3PX",
+   "error": "That 2FA secret is too short to be a real one (fewer than 16 characters)."
+  },
+  {
+   "stored": "JBSWY3DP",
+   "error": "That 2FA secret is too short to be a real one (fewer than 16 characters)."
+  },
+  {
+   "stored": "otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP",
+   "error": "Only time-based codes (otpauth://totp/...) are supported, not otpauth://hotp."
+  },
+  {
+   "stored": "otpauth://totp/x?issuer=a",
+   "error": "That otpauth:// link has no secret in it."
+  },
+  {
+   "stored": "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=MD5",
+   "error": "The algorithm MD5 is not supported (SHA1, SHA256 or SHA512)."
+  },
+  {
+   "stored": "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=x",
+   "error": "The digits or period in that otpauth:// link is not a number."
+  },
+  {
+   "stored": "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=9",
+   "error": "Codes must have 6 to 8 digits."
+  },
+  {
+   "stored": "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&period=0",
+   "error": "The code period must be 1 to 300 seconds."
+  },
+  {
+   "stored": "   ",
+   "error": ""
+  },
+  {
+   "stored": "äöü!",
+   "error": "A 2FA secret uses only the letters A-Z and the digits 2-7; this one also has '!' 'Ä' 'Ö' 'Ü'."
+  }
+ ],
+ "spaced": {
+  "123456": "123 456",
+  "1234567": "1234 567",
+  "12345678": "1234 5678"
+ },
+ "strength": [
+  [
+   "",
+   "",
+   0.0
+  ],
+  [
+   "a",
+   "Weak",
+   0.039170330984509096
+  ],
+  [
+   "password",
+   "Weak",
+   0.16666666666666666
+  ],
+  [
+   "P@ssw0rd123!",
+   "Weak",
+   0.16666666666666666
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaa",
+   "Weak",
+   0.20846168495249592
+  ],
+  [
+   "abcdefgh",
+   "Weak",
+   0.10771841020740001
+  ],
+  [
+   "qwertyuiopqwertyuiop",
+   "Weak",
+   0.16666666666666666
+  ],
+  [
+   "correct horse battery staple",
+   "Strong",
+   1.0
+  ],
+  [
+   "Tr0ub4dor&3",
+   "Good",
+   0.5950865338302201
+  ],
+  [
+   "x7$Kp!2qLm#9vR@w",
+   "Strong",
+   0.8655804128439566
+  ],
+  [
+   "ünïcödé-pässwörd-✓",
+   "Strong",
+   0.9184203378595082
+  ],
+  [
+   "123456789",
+   "Weak",
+   0.08304820237218406
+  ],
+  [
+   "zxcvbnm",
+   "Weak",
+   0.16666666666666666
+  ],
+  [
+   "Summer2026!",
+   "Fair",
+   0.549102574397885
+  ],
+  [
+   "aB3$aB3$aB3$aB3$",
+   "Weak",
+   0.32459265481648375
+  ],
+  [
+   "tEmP",
+   "Weak",
+   0.16666666666666666
+  ],
+  [
+   "kq8Zr2Wx9Lp4Nv7T",
+   "Good",
+   0.7938928413849167
+  ]
  ]
 }

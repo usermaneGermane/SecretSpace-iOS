@@ -83,7 +83,7 @@ public enum JSON: Equatable, Sendable {
 
     private static let hex = Array("0123456789abcdef")
 
-    private static func writeString(_ s: String, to out: inout String) {
+    static func writeString(_ s: String, to out: inout String) {
         out += "\""
         for unit in s.utf16 {
             switch unit {

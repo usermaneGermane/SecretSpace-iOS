@@ -1,0 +1,184 @@
+import Foundation
+
+/// What makes two addresses the same server (the PC's sync_client).
+public enum Servers {
+    public struct Identity: Equatable {
+        public let host: String
+        public let port: Int?
+        public let path: String
+    }
+
+    /// Host, port and path -- not the scheme: one port is one listening
+    /// program. Read as Python's urllib.parse.urlsplit reads an address.
+    public static func identity(_ url: String?) -> Identity {
+        var rest = Substring(Py.strip(url ?? ""))
+        var scheme = ""
+        if let colon = rest.firstIndex(of: ":"), Weblink.isSchemeName(rest[..<colon]) {
+            scheme = rest[..<colon].lowercased()
+            rest = rest[rest.index(after: colon)...]
+        }
+        var netloc: Substring = ""
+        if rest.hasPrefix("//") {
+            let after = rest.dropFirst(2)
+            let end = after.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? after.endIndex
+            netloc = after[..<end]
+            rest = after[end...]
+        }
+        let path = rest.prefix { $0 != "?" && $0 != "#" }
+        let hostinfo = netloc.split(separator: "@", omittingEmptySubsequences: false).last ?? ""
+        var host: Substring
+        var portText: Substring = ""
+        if let open = hostinfo.firstIndex(of: "[") {
+            let inside = hostinfo[hostinfo.index(after: open)...]
+            let close = inside.firstIndex(of: "]") ?? inside.endIndex
+            host = inside[..<close]
+            let tail = close < inside.endIndex ? inside[inside.index(after: close)...] : ""
+            if let c = tail.firstIndex(of: ":") { portText = tail[tail.index(after: c)...] }
+        } else if let c = hostinfo.firstIndex(of: ":") {
+            host = hostinfo[..<c]
+            portText = hostinfo[hostinfo.index(after: c)...]
+        } else {
+            host = hostinfo
+        }
+        var port: Int? = nil
+        if !portText.isEmpty, portText.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }),
+           let p = Int(portText), (0...65535).contains(p) {
+            port = p
+        }
+        if port == nil { port = ["http": 80, "https": 443][scheme] }
+        var p = Substring(path)
+        while p.hasSuffix("/") { p = p.dropLast() }
+        return Identity(host: host.lowercased(), port: port, path: String(p))
+    }
+
+    public static func same(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b, !a.isEmpty, !b.isEmpty else { return false }
+        return identity(a) == identity(b)
+    }
+
+    /// Whether `base` describes the copy now on the server at `url`: agreed
+    /// with this same address, and the server not gone back to an earlier
+    /// revision. A base with no origin (from before origins) is trusted.
+    public static func baseMatches(_ base: Obj?, _ url: String, _ revision: Int) -> Bool {
+        guard let origin = base?[Disk.BASE_ORIGIN_KEY] as? Obj, !origin.isEmpty else { return true }
+        let there = origin["url"]
+        if Py.truthy(there) && !same(Py.str(there), url) { return false }
+        let agreed: Int
+        switch origin["revision"] ?? 0 {
+        case let r as Bool: agreed = r ? 1 : 0
+        case let r as Int: agreed = r
+        case let r as String:
+            guard let n = Int(Py.strip(r)) else { return true }
+            agreed = n
+        case let r as Double:
+            guard r.isFinite else { return true }
+            agreed = Int(r)
+        default: return true
+        }
+        return revision >= agreed
+    }
+}
+
+/// One sync of one vault of an account, in two halves either side of the
+/// user (the PC's account_sync.AccountSync): `prepare` pulls and merges,
+/// `commit` folds in the user's choices, saves, pushes and records the base.
+public final class VaultSync {
+    public let account: Account
+    public private(set) var server: AccountServer?
+    public let file: VaultFile
+    public private(set) var revision = 0
+    public private(set) var result: Merge.Result? = nil
+    public private(set) var firstPush = false
+    public private(set) var baseIgnored = false
+    private var fingerprint: String? = nil
+    private var remoteLog: [Obj] = []
+    private var logIn = false
+    private var logOut = false
+    private var reformat = false
+
+    public init(_ account: Account, _ server: AccountServer? = nil, _ vaultId: String? = nil) throws {
+        self.account = account
+        self.server = server
+        file = try account.vaultFile(vaultId)
+    }
+
+    /// A cheap hash of a vault's entries, to notice edits made while a sync was open.
+    public static func fingerprint(_ data: Obj?) -> String {
+        Entries.sha256Hex(Py.dumps(data?["accounts"] ?? PyList(), sortKeys: true))
+    }
+
+    @discardableResult
+    public func prepare(_ local: Obj) throws -> Merge.Result {
+        let session = try AccountSync.loggedIn(account, server)
+        server = session
+        let stored = try session.getVault(file.hex)
+        revision = stored.revision
+        fingerprint = Self.fingerprint(local)
+        let blob = stored.blob
+        firstPush = blob == nil
+        let remote: Obj
+        if let blob {
+            do {
+                remote = try file.decrypt(blob)
+            } catch let e where e is CryptoError || e is ValueError {
+                throw SyncError("The vault on the server cannot be read: \(messageOf(e))")
+            }
+            reformat = try AccountCrypto.vaultHeader(blob).format < file.fmt.number
+        } else {
+            remote = Entries.emptyVault()
+        }
+        baseIgnored = false
+        var base: Obj? = nil
+        if blob != nil {
+            base = file.loadBase()
+            if let b = base, !Servers.baseMatches(b, session.url, revision) {
+                base = nil
+                baseIgnored = true
+            }
+        }
+        let merged = Merge.mergeVaults(base, local, remote)
+        result = merged
+        remoteLog = Changelog.linesOf(remote)
+        let here = Set(Changelog.linesOf(local).map { PyKey($0["id"] as! String) })
+        let there = Set(remoteLog.map { PyKey($0["id"] as! String) })
+        let union = Set(Changelog.merge(Changelog.linesOf(local), remoteLog).map { PyKey($0["id"] as! String) })
+        logIn = union != here
+        logOut = union != there && blob != nil
+        if Entries.tooNew(remote) || Entries.tooNew(local) {
+            if merged.needsPush || firstPush || logOut {
+                throw NeedsNewerApp("\u{201C}\(file.name)\u{201D} was changed by a newer SecretSpace, and this phone has " +
+                                    "changes of its own in it. They stay on this phone: update SecretSpace, then sync again.")
+            }
+            reformat = false
+        }
+        return merged
+    }
+
+    public func hasWork() -> Bool {
+        guard let r = result else { return false }
+        return r.changed || baseIgnored || firstPush || logIn || ((logOut || reformat) && file.canWrite)
+    }
+
+    @discardableResult
+    public func commit(_ local: Obj, _ choices: [String: String]? = nil) throws -> Obj {
+        guard let r = result else { throw SyncError("Nothing prepared to commit.") }
+        if Self.fingerprint(local) != fingerprint {
+            throw SyncError("The vault changed while the sync was open. Press Sync again to merge the newer version.")
+        }
+        let merged = try Entries.validateVault(Merge.mergedVault(local, Merge.resolve(r, choices), r.extra))
+        let log = Changelog.merge(Changelog.linesOf(local), remoteLog)
+        if !log.isEmpty || merged.contains(Changelog.CHANGES_KEY) {
+            merged[Changelog.CHANGES_KEY] = PyList(log.map { $0 as Any? })
+        }
+        // Saved here first, then pushed: if the network fails in between, this
+        // phone holds the merge and the next sync pushes it.
+        try file.save(merged)
+        if (r.needsPush || firstPush || logOut || reformat) && file.canWrite {
+            revision = try server!.putVault(file.hex, try file.encryptForServer(merged), revision)
+        }
+        try file.saveBase(merged, baseOrigin(server!.url, revision))
+        return merged
+    }
+
+    public func close() { server?.logout() }
+}
