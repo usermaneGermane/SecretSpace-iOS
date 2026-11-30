@@ -1,0 +1,30 @@
+#ifndef CCURLSHIM_H
+#define CCURLSHIM_H
+
+#include <stddef.h>
+
+// One HTTPS request through libcurl, for platforms without Apple's
+// URLSession trust delegate (Linux, where the core is tested). libcurl is
+// opened at run time (it is there wherever FoundationNetworking is), so
+// nothing links against it. With `ca_file` that file is the ONLY trust
+// anchor: the system's certificates are not consulted.
+
+typedef struct {
+    long status;              // the HTTP status, 0 when there was none
+    int curl_code;            // CURLcode, 0 = done
+    char error[256];          // libcurl's words for a failure
+    unsigned char *body;      // the answer (free with ss_http_free)
+    size_t body_len;
+} ss_http_result;
+
+// 1 when libcurl could be opened.
+int ss_http_available(void);
+
+// 0 when an answer arrived (any status), else the CURLcode (or -1: no libcurl).
+int ss_http_request(const char *method, const char *url, const char *const *headers, int header_count,
+                    const unsigned char *body, size_t body_len, const char *ca_file, long timeout_ms,
+                    ss_http_result *out);
+
+void ss_http_free(ss_http_result *r);
+
+#endif

@@ -8,6 +8,9 @@ import Security
 #if canImport(Glibc)
 import Glibc
 #endif
+#if !canImport(Security)
+import CCurlShim
+#endif
 
 /// Anything that stopped a sync, phrased for the user.
 open class SyncError: SecretSpaceError, @unchecked Sendable {}
@@ -119,11 +122,12 @@ final class PinnedTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 /// sync_client's transport). `token` is the session once `login` ran.
 ///
 /// A private server has a self-signed certificate: with a `caFile` only that
-/// certificate is trusted. On Apple platforms the session's delegate checks
-/// the server against it (SecTrust with it as the only anchor, host name
-/// included). Elsewhere (Linux, where the tests run) FoundationNetworking
-/// has no trust delegate; libcurl is given the file instead, through
-/// URLSessionCertificateAuthorityInfoFile -- process-wide, so set per request.
+/// certificate is trusted, never the system's list. On Apple platforms the
+/// request goes through URLSession, whose delegate checks the server against
+/// it (SecTrust with it as the only anchor, the host name included).
+/// Elsewhere (Linux, where the tests run) FoundationNetworking has no trust
+/// delegate and no way to give it a certificate, so the request goes through
+/// libcurl itself (CCurlShim) with the file as its only CA.
 public final class AccountServer {
     public static let API_VERSION = 2
     public static let FEATURE_VAULTS = "vaults"
@@ -157,6 +161,7 @@ public final class AccountServer {
     private var trust: PinnedTrust? = nil
     private var trustLoaded = false
     private var pemPath: String? = nil
+    #if canImport(Security)
     private var _session: URLSession? = nil
 
     /// One session per server object; its delegate holds the pinned certificates.
@@ -170,6 +175,7 @@ public final class AccountServer {
         _session = s
         return s
     }
+    #endif
 
     public init(_ url: String, caFile: String = "", timeoutMs: Int = 20_000) throws {
         var u = Substring(url)
@@ -181,28 +187,46 @@ public final class AccountServer {
     }
 
     deinit {
+        #if canImport(Security)
         _session?.finishTasksAndInvalidate()
+        #endif
         if let pemPath { unlink(pemPath) }
     }
 
     /// The pinned certificates, read once (nil: the system's trust, or plain HTTP).
     private func pinned() throws -> PinnedTrust? {
         if trustLoaded { return trust }
-        trustLoaded = true
-        guard url.lowercased().hasPrefix("https://"), !caFile.isEmpty else { return nil }
+        guard url.lowercased().hasPrefix("https://"), !caFile.isEmpty else {
+            trustLoaded = true
+            return nil
+        }
         guard let certs = PinnedTrust.load(caFile) else {
             throw SyncError("The server's certificate file cannot be read (\(caFile)).")
         }
         trust = PinnedTrust(certs)
         #if !canImport(Security)
+        // libcurl reads PEM: the same certificates, written as PEM
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("secretspace-ca-\(UUID().uuidString).pem").path
-        try? Disk.writeText(URL(fileURLWithPath: path), trust!.pem)
+        do {
+            try Disk.writeText(URL(fileURLWithPath: path), trust!.pem)
+        } catch {
+            throw SyncError("The server's certificate file cannot be read (\(caFile)).")
+        }
         pemPath = path
         #endif
+        trustLoaded = true
         return trust
     }
 
+    /// Why a request got no answer, in the three kinds the user is told apart.
+    enum Failure: Error {
+        case certificate(String)
+        case unreachable(String)
+        case other(String)
+    }
+
+    #if canImport(Security)
     static func isCertificateError(_ e: URLError) -> Bool {
         [.serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
          .serverCertificateNotYetValid, .secureConnectionFailed, .clientCertificateRejected,
@@ -214,6 +238,60 @@ public final class AccountServer {
          .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed, .callIsActive].contains(e.code)
     }
 
+    /// URLSession, the pinned certificates checked by its delegate.
+    private func send(_ method: String, _ target: URL, _ headers: [(String, String)], _ body: Data?,
+                      _ trust: PinnedTrust?) -> Result<(Int, Data), Failure> {
+        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        request.httpBody = body
+        trust?.rejected = nil
+        let (data, status, error) = Http.send(request, session: session())
+        guard let error else { return .success((status, data)) }
+        if let reason = trust?.rejected { return .failure(.certificate(reason)) }
+        guard let e = error as? URLError else { return .failure(.other(error.localizedDescription)) }
+        let detail = "\(e.localizedDescription) [\(e.code.rawValue)]"
+        if Self.isCertificateError(e) { return .failure(.certificate(detail)) }
+        if Self.isUnreachable(e) { return .failure(.unreachable(detail)) }
+        return .failure(.other(detail))
+    }
+    #else
+    /// libcurl, the pinned certificates as its only CA file.
+    private func send(_ method: String, _ target: URL, _ headers: [(String, String)], _ body: Data?,
+                      _ trust: PinnedTrust?) -> Result<(Int, Data), Failure> {
+        let lines = headers.map { "\($0.0): \($0.1)" }
+        let cLines: [UnsafeMutablePointer<CChar>?] = lines.map { strdup($0) }
+        defer { cLines.forEach { free($0) } }
+        let headerPointers: [UnsafePointer<CChar>?] = cLines.map { $0.map { UnsafePointer($0) } }
+        var result = ss_http_result()
+        defer { ss_http_free(&result) }
+        let ca: String? = trust == nil ? nil : pemPath
+        let millis = Int(timeout * 1000)
+        let code: Int32 = headerPointers.withUnsafeBufferPointer { hp in
+            let payload = body ?? Data()
+            return payload.withUnsafeBytes { raw in
+                ss_http_request(method, target.absoluteString, hp.baseAddress, Int32(lines.count),
+                                body == nil ? nil : raw.bindMemory(to: UInt8.self).baseAddress, payload.count,
+                                ca, millis, &result)
+            }
+        }
+        let detail = withUnsafeBytes(of: result.error) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        switch code {
+        case 0:
+            let data = result.body.map { Data(bytes: $0, count: result.body_len) } ?? Data()
+            return .success((Int(result.status), data))
+        case 35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91:      // TLS and certificates
+            return .failure(.certificate(detail))
+        case 5, 6, 7, 28, 45, 52, 55, 56:     // no proxy, no name, no connection, timeout, cut off
+            return .failure(.unreachable(detail))
+        default:
+            return .failure(.other(detail))
+        }
+    }
+    #endif
+
     /// One call. Answers are JSON objects.
     @discardableResult
     func request(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:]) throws -> JSON {
@@ -222,41 +300,26 @@ public final class AccountServer {
             throw SyncError("That is not a server address: \(url)")
         }
         let trust = try pinned()
-        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-        request.httpMethod = method
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("\(AppVersion.PLATFORM)/\(AppVersion.VERSION)", forHTTPHeaderField: Self.CLIENT_HEADER)
-        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        var all: [(String, String)] = [("Authorization", "Bearer \(token)"),
+                                       (Self.CLIENT_HEADER, "\(AppVersion.PLATFORM)/\(AppVersion.VERSION)")]
+        all += headers.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        var payload: Data? = nil
         if let body {
-            request.httpBody = Data(body.dumps().utf8)
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            payload = Data(body.dumps().utf8)
+            all.append(("Content-Type", "application/json"))
         }
-        #if !canImport(Security)
-        if scheme == "https", let pemPath {
-            setenv("URLSessionCertificateAuthorityInfoFile", pemPath, 1)
-        } else {
-            unsetenv("URLSessionCertificateAuthorityInfoFile")
-        }
-        #endif
-        trust?.rejected = nil
-        let (data, status, error) = Http.send(request, session: session())
-        if let error {
-            let detail = (error as? URLError).map { "\($0.localizedDescription) [\($0.code.rawValue)]" }
-                ?? error.localizedDescription
-            if let reason = trust?.rejected {
-                throw SyncError("The server's certificate was rejected (\(reason)). If it is self-signed, " +
-                                "give this device the server's certificate file.")
-            }
-            if let e = error as? URLError {
-                if Self.isCertificateError(e) {
-                    throw SyncError("The server's certificate was rejected (\(detail)). If it is self-signed, " +
-                                    "give this device the server's certificate file.")
-                }
-                if Self.isUnreachable(e) {
-                    throw ServerUnreachable("Could not reach \(url) (\(detail)). Check the address, and that this " +
-                                            "phone is on the server's network or VPN.")
-                }
-            }
+        let status: Int
+        let data: Data
+        switch send(method, target, all, payload, trust) {
+        case .success(let answer):
+            (status, data) = answer
+        case .failure(.certificate(let detail)):
+            throw SyncError("The server's certificate was rejected (\(detail)). If it is self-signed, " +
+                            "give this device the server's certificate file.")
+        case .failure(.unreachable(let detail)):
+            throw ServerUnreachable("Could not reach \(url) (\(detail)). Check the address, and that this " +
+                                    "phone is on the server's network or VPN.")
+        case .failure(.other(let detail)):
             throw SyncError("Unexpected reply from the server: \(detail)")
         }
         let text = String(decoding: data, as: UTF8.self)

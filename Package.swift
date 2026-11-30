@@ -26,10 +26,18 @@ let package = Package(
             exclude: ["LICENSE"],
             cSettings: [.define("ARGON2_NO_THREADS")]
         ),
-        // Everything that is not iPhone UI: formats, cryptography, later sync.
+        // HTTPS with a pinned certificate where Apple's URLSession trust
+        // delegate does not exist (Linux, where the core is tested): libcurl,
+        // opened at run time. Empty on Apple platforms.
+        .target(
+            name: "CCurlShim",
+            linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]
+        ),
+        // Everything that is not iPhone UI: formats, cryptography, accounts,
+        // sync, sharing, recovery, import and export.
         .target(
             name: "SecretSpaceCore",
-            dependencies: ["CArgon2", .product(name: "Crypto", package: "swift-crypto")]
+            dependencies: ["CArgon2", "CCurlShim", .product(name: "Crypto", package: "swift-crypto")]
         ),
         .testTarget(
             name: "SecretSpaceCoreTests",

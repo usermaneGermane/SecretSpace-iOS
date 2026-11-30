@@ -1,0 +1,197 @@
+import Foundation
+import XCTest
+@testable import SecretSpaceCore
+
+/// 2FA codes and the password tools, against the PC's own output (tools/make_vectors.py).
+final class ToolsTests: XCTestCase {
+    private var v: Obj { Vectors.crypto }
+    private func list(_ key: String) -> [Obj] { (v[key] as! PyList).objs }
+
+    private func number(_ x: Any?) -> Double {
+        switch x {
+        case let i as Int: return Double(i)
+        case let d as Double: return d
+        default: fatalError("not a number: \(String(describing: x))")
+        }
+    }
+
+    func testCodesAreThePcs() throws {
+        for c in list("totp") {
+            let stored = c["stored"] as! String
+            let p = try Totp.parse(stored)
+            XCTAssertEqual(AccountCrypto.b64(p.key), c["key"] as? String, stored)
+            XCTAssertEqual(p.digits, c["digits"] as? Int)
+            XCTAssertEqual(p.period, c["period"] as? Int)
+            XCTAssertEqual(p.algorithm, c["algorithm"] as? String)
+            for row in (c["codes"] as! PyList) {
+                let r = (row as! PyList).items
+                XCTAssertEqual(Totp.code(p, at: number(r[0])), r[1] as? String, "\(stored) at \(String(describing: r[0]))")
+                XCTAssertEqual(Totp.secondsLeft(p, at: number(r[0])), r[2] as? Int)
+            }
+        }
+    }
+
+    func testASecretThatCannotBeUsedIsExplainedAsOnThePc() {
+        for c in list("totp_errors") {
+            XCTAssertEqual(Totp.check(c["stored"] as? String), c["error"] as? String, c["stored"] as! String)
+        }
+        for (digits, spaced) in v["spaced"] as! Obj { XCTAssertEqual(Totp.spaced(digits), spaced as? String) }
+    }
+
+    /// What the app's QR scanner hands over is an otpauth:// link, read as the PC reads one.
+    func testAScannedLinkIsRead() throws {
+        let p = try Totp.parse("otpauth://totp/Bank:me%40mail?secret=JBSWY3DPEHPK3PXP&issuer=Bank&period=60&digits=8")
+        XCTAssertEqual([p.digits, p.period], [8, 60])
+        XCTAssertEqual(p.algorithm, "SHA1")
+        XCTAssertEqual(try Totp.parse("  otpauth://totp/x?SECRET=jbswy3dpehpk3pxp&secret=GEZDGNBVGY3TQOJQ  ").key,
+                       try Totp.parse("GEZDGNBVGY3TQOJQ").key, "the last of a name wins, as parse_qs")
+    }
+
+    func testTheStrengthMeterSaysWhatThePcSays() {
+        for row in v["strength"] as! PyList {
+            let r = (row as! PyList).items
+            let pw = r[0] as! String
+            let (label, fraction) = Passwords.strength(pw)
+            XCTAssertEqual(label, r[1] as? String, pw)
+            XCTAssertEqual(fraction, number(r[2]), accuracy: 1e-9, pw)
+        }
+    }
+
+    func testGeneratedPasswordsHaveEveryKindAsked() throws {
+        for _ in 0..<200 {
+            let pw = try Passwords.generate(12)
+            XCTAssertEqual(pw.count, 12)
+            XCTAssertTrue(pw.contains { $0.isUppercase } && pw.contains { $0.isLowercase } && pw.contains { $0.isNumber }
+                          && pw.contains { !$0.isLetter && !$0.isNumber }, pw)
+        }
+        XCTAssertTrue(try Passwords.generate(8, upper: false, lower: false, symbols: false).allSatisfy { $0.isNumber })
+        XCTAssertEqual(try Passwords.generate(6, upper: false, lower: false, digits: false, symbols: false).count, 6)
+        assertThrows(ValueError.self) { try Passwords.generate(5) }
+        XCTAssertEqual(Set(try (1...100).map { _ in try Passwords.generate(16) }).count, 100)
+    }
+}
+
+/// AutoFill's suggestions: the entries of the site or app a login form is on.
+final class MatchingTests: XCTestCase {
+    private func entry(_ site: String, _ url: String = "") -> Obj { ["site": site, "url": url] }
+
+    func testHostsAreReadAsTheBrowserShowsThem() {
+        XCTAssertEqual(Matching.hostOf("https://www.Bank.example/login?x=1"), "bank.example")
+        XCTAssertEqual(Matching.hostOf("bank.example/login"), "bank.example")
+        XCTAssertEqual(Matching.hostOf("https://10.10.10.3:59872"), "10.10.10.3")
+        XCTAssertNil(Matching.hostOf(""))
+        XCTAssertNil(Matching.hostOf("   "))
+        XCTAssertNil(Matching.hostOf(nil))
+    }
+
+    func testASiteMatchesItsOwnEntriesOnly() {
+        let bank = entry("Bank", "https://bank.example")
+        XCTAssertTrue(Matching.matches(bank, webDomain: "bank.example", appId: "com.apple.mobilesafari"))
+        XCTAssertTrue(Matching.matches(bank, webDomain: "www.bank.example", appId: "com.apple.mobilesafari"))
+        XCTAssertTrue(Matching.matches(bank, webDomain: "login.bank.example", appId: "com.apple.mobilesafari"))
+        XCTAssertTrue(Matching.matches(entry("Bank", "https://login.bank.example"), webDomain: "bank.example", appId: ""))
+        XCTAssertFalse(Matching.matches(bank, webDomain: "bank.example.evil.test", appId: ""), "not a lookalike")
+        XCTAssertFalse(Matching.matches(bank, webDomain: "notbank.example", appId: ""))
+        XCTAssertFalse(Matching.matches(entry("bank.example"), webDomain: "bank.example", appId: ""),
+                       "a site needs the web address")
+    }
+
+    func testAnAppMatchesByTheWordsOfItsId() {
+        XCTAssertTrue(Matching.matches(entry("Netflix"), webDomain: nil, appId: "com.netflix.mediaclient"))
+        XCTAssertTrue(Matching.matches(entry("ProtonMail"), webDomain: nil, appId: "ch.protonmail.android"))
+        XCTAssertTrue(Matching.matches(entry("Netflix"), webDomain: nil, appId: "com.netflix.Netflix"))
+        XCTAssertFalse(Matching.matches(entry("Bank"), webDomain: nil, appId: "com.netflix.mediaclient"))
+        XCTAssertFalse(Matching.matches(entry("Android"), webDomain: nil, appId: "com.android.settings"),
+                       "common words do not count")
+        XCTAssertFalse(Matching.matches(entry("Apple"), webDomain: nil, appId: "com.apple.Preferences"))
+    }
+}
+
+/// Dates as the PC writes them on screen (history_ui.local_time and short_when).
+final class TimesTests: XCTestCase {
+    private let sofia = TimeZone(identifier: "Europe/Sofia")!
+
+    private func at(_ s: String) -> Date { Date(timeIntervalSince1970: UTC.parse(s)!) }
+
+    func testAChangeIsShownInLocalTime() {
+        XCTAssertEqual(Times.long("2026-11-26T20:20:38Z", zone: sofia), "26 Nov 2026, 22:20")
+        XCTAssertEqual(Times.long("2026-01-07T00:05:00.123456Z", zone: sofia), "07 Jan 2026, 02:05",
+                       "the day has two digits, as %d")
+        XCTAssertEqual(Times.long("", zone: sofia), "unknown time")
+        XCTAssertEqual(Times.long("yesterday", zone: sofia), "unknown time")
+    }
+
+    func testAListRowIsShort() {
+        let now = at("2026-11-26T21:00:00Z")
+        XCTAssertEqual(Times.short("2026-11-26T20:20:38Z", now: now, zone: sofia), "22:20")
+        XCTAssertEqual(Times.short("2026-01-07T10:00:00Z", now: now, zone: sofia), "7 Jan")
+        XCTAssertEqual(Times.short("2025-12-31T10:00:00Z", now: now, zone: sofia), "Dec 2025")
+        XCTAssertEqual(Times.short("2026-11-26T22:30:00Z", now: at("2026-11-26T12:00:00Z"), zone: sofia), "27 Nov",
+                       "past midnight in Sofia is another day")
+        XCTAssertEqual(Times.short(nil, now: now, zone: sofia), "")
+    }
+
+    func testStampsAreWrittenAsThePcWritesThem() {
+        XCTAssertEqual(UTC.stamp(seconds: 0), "1970-01-01T00:00:00Z")
+        XCTAssertEqual(UTC.stamp(seconds: Int64(UTC.parse("2026-11-26T20:20:38Z")!)), "2026-11-26T20:20:38Z")
+        XCTAssertEqual(UTC.stamp(seconds: 951_782_400, micros: 5), "2000-02-29T00:00:00.000005Z")
+        XCTAssertEqual(UTC.parse("2000-02-29T00:00:00Z"), 951_782_400)
+        XCTAssertNil(UTC.parse("2001-02-29T00:00:00Z"))
+        let history = Entries.realHistoryNow(), next = Entries.realHistoryNow()
+        XCTAssertTrue(Py.less(history, next), "always later than the one before")
+        XCTAssertEqual(history.count, 27)
+    }
+}
+
+/// The update check reads versions as the PC's update_check does, from the list of releases.
+final class UpdateCheckTests: XCTestCase {
+    func testVersionsCompareAsOnThePc() {
+        XCTAssertEqual(UpdateCheck.versionKey("v4.2.0"), [4, 2, 0, 3, 0])
+        XCTAssertEqual(UpdateCheck.versionKey("4.2.0-rc.1"), [4, 2, 0, 2, 1])
+        XCTAssertNil(UpdateCheck.versionKey("4.2"))
+        XCTAssertNil(UpdateCheck.versionKey("latest"))
+        XCTAssertTrue(UpdateCheck.isNewer("v0.10.0", "0.9.0"), "10 is more than 9, not less as text")
+        XCTAssertTrue(UpdateCheck.isNewer("1.0.0", "1.0.0-rc.2"))
+        XCTAssertFalse(UpdateCheck.isNewer("0.9.0", "0.9.0"))
+        XCTAssertFalse(UpdateCheck.isNewer("nonsense", "0.9.0"))
+    }
+
+    func testTheNewestReleaseIsPickedDraftsLeftOut() throws {
+        let answer = """
+        [
+            {"tag_name": "v0.9.0", "draft": false, "prerelease": true, "html_url": "https://github.com/x/y/releases/tag/v0.9.0"},
+            {"tag_name": "v0.11.0", "draft": true, "html_url": "https://github.com/x/y/releases/tag/v0.11.0"},
+            {"tag_name": "v0.10.0", "draft": false, "prerelease": true, "html_url": "https://evil.example/v0.10.0"},
+            {"tag_name": "not-a-version", "draft": false},
+            "garbage"
+        ]
+        """
+        let r = try UpdateCheck.newest(answer)!
+        XCTAssertEqual(r.version, "0.10.0")
+        XCTAssertEqual(r.page, UpdateCheck.PAGE, "only a github.com page is opened")
+        XCTAssertNil(try UpdateCheck.newest("[]"))
+        assertThrows(IOError.self) { try UpdateCheck.newest(#"{"message": "rate limited"}"#) }
+    }
+
+    func testTheFirstStableReleaseFollowsThePreReleases() throws {
+        XCTAssertTrue(UpdateCheck.isNewer("v1.0.0", "0.13.3"), "1 is more than 0.13, by number")
+        XCTAssertFalse(UpdateCheck.isNewer("v0.13.3", "1.0.0"))
+        XCTAssertFalse(UpdateCheck.isNewer("v0.99.99", "1.0.0"))
+        let answer = """
+        [
+            {"tag_name": "v1.0.0", "draft": false, "prerelease": false, "html_url": "https://github.com/x/y/releases/tag/v1.0.0"},
+            {"tag_name": "v0.13.3", "draft": false, "prerelease": true, "html_url": "https://github.com/x/y/releases/tag/v0.13.3"}
+        ]
+        """
+        let r = try UpdateCheck.newest(answer)!
+        XCTAssertEqual(r.version, "1.0.0", "the normal release counts like the pre-releases")
+        XCTAssertEqual(r.page, "https://github.com/x/y/releases/tag/v1.0.0")
+        XCTAssertTrue(UpdateCheck.isNewer(r.version, "0.13.3"))
+        XCTAssertFalse(UpdateCheck.isNewer(r.version, "1.0.0"))
+    }
+
+    func testItAsksThisAppsOwnReleases() {
+        XCTAssertEqual(UpdateCheck.API_URL, "https://api.github.com/repos/usermaneGermane/SecretSpace-iOS/releases?per_page=30")
+        XCTAssertTrue(UpdateCheck.PAGE.hasPrefix("https://github.com/usermaneGermane/SecretSpace-iOS/"))
+    }
+}

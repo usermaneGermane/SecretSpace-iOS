@@ -3,8 +3,12 @@ name: tests
 # The Swift core against the PC client's CURRENT code: the test data is made
 # again from SecretSpace-Client-Windows main on every run, and what the Swift
 # port makes is opened by the PC's code. A format change on the PC that the
-# iPhone does not follow fails here. (Linux only: the core needs no Mac. The
-# app itself is built with xtool where the Apple ID is, never here.)
+# iPhone does not follow fails here. The sign-in, sync, sharing and recovery
+# tests run against the PC tests' copy of the server, over HTTPS with a
+# pinned self-signed certificate, with accounts the PC's code made;
+# afterwards the PC's code opens the account folder the Swift core wrote.
+# (Linux only: the core needs no Mac. The app itself is built with xtool
+# where the Apple ID is, never here.)
 on:
   push:
     branches: [main]
@@ -34,12 +38,16 @@ jobs:
           grep -iE '^cryptography' pc/requirements.txt > /tmp/req.txt
           /tmp/py/bin/pip install -q -r /tmp/req.txt
       - name: Test data from the PC's code
-        run: /tmp/py/bin/python tools/make_vectors.py pc/sourceFiles
+        run: |
+          /tmp/py/bin/python tools/make_vectors.py pc/sourceFiles
+          /tmp/py/bin/python tools/make_merge_vectors.py pc/sourceFiles
       - uses: actions/cache@v4
         with:
           path: .build
           key: swiftpm-${{ hashFiles('Package.resolved') }}
-      - name: Swift core
-        run: swift test
+      - name: Swift core, signing in to a real server the PC filled
+        env:
+          SECRETSPACE_LAB_REQUIRED: "1"
+        run: /tmp/py/bin/python tools/lab_server.py pc/sourceFiles -- swift test
       - name: The PC opens what Swift made
         run: /tmp/py/bin/python tools/check_on_pc.py pc/sourceFiles
