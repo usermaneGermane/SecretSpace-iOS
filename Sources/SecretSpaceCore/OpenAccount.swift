@@ -1,0 +1,489 @@
+import Foundation
+
+/// A change refused because the vault is someone else's to change, or a newer app's.
+public final class ReadOnlyVault: SecretSpaceError, @unchecked Sendable {}
+
+/// An unlocked account as the app shows it: every vault's data in memory,
+/// and the operations of the PC app's main window -- each change noted in
+/// the vault's signed change log and written at once, a reader's vault and a
+/// newer app's left alone, and Sync with its questions.
+///
+/// Not thread-safe: the app calls it from one thread (or one at a time).
+public final class OpenAccount {
+    /// As many lines of a vault's change log as the PC's Activity shows.
+    public static let ACTIVITY_SHOWN = 200
+
+    public let account: Account
+    /// Each vault's data by id, in the order they were read.
+    public private(set) var data: [String: Obj] = [:]
+
+    public init(_ account: Account) { self.account = account }
+
+    public struct VaultInfo {
+        public let id: String, name: String, role: String
+        public let canWrite: Bool, shared: Bool, personal: Bool, goneFromServer: Bool
+        /// "" or "SecretSpace 2.0 or newer": what this vault needs to be changed here.
+        public let newerAppText: String
+    }
+
+    /// Read every vault from disk; returns the names of those that could not be read.
+    @discardableResult
+    public func load() -> [String] {
+        data.removeAll()
+        var unreadable: [String] = []
+        for id in account.vaultIds() {
+            guard let file = try? account.vaultFile(id) else { continue }
+            do {
+                data[id] = file.hasFile ? try file.load() : Entries.emptyVault()
+            } catch {
+                unreadable.append(file.name)
+            }
+        }
+        return unreadable
+    }
+
+    public func vaults() -> [VaultInfo] {
+        account.vaultIds().filter { data[$0] != nil }.compactMap { id in
+            guard let file = try? account.vaultFile(id) else { return nil }
+            let needs = Entries.neededVersion(data[id]!)
+            return VaultInfo(id: id, name: file.name, role: account.vaultRole(id), canWrite: account.canWrite(id),
+                             shared: id != account.personalId && account.isShared(id), personal: file.personal,
+                             goneFromServer: account.vaultRecord(id).flag("gone_from_server"),
+                             newerAppText: account.needsNewerApp(id)
+                                 ? (needs.isEmpty ? "a newer SecretSpace" : "SecretSpace \(needs) or newer") : "")
+        }
+    }
+
+    // ------------------------------------------------------------------ reading
+    /// vault.sort_accounts: by date (undated last) or by name, A-Z on ties.
+    public func sorted(_ entries: [Obj], _ order: String = "modified_desc") -> [Obj] {
+        func nameKey(_ e: Obj) -> [String] {
+            [Py.textNoOr(e, "site").lowercased(), Py.textNoOr(e, "username").lowercased()]
+        }
+        let byName = Py.sorted(entries) {
+            order == "name_desc" ? Py.cmp(nameKey($0), nameKey($1)) > 0 : Py.cmp(nameKey($0), nameKey($1)) < 0
+        }
+        if order != "modified_desc" && order != "modified_asc" { return byName }
+        let dated = Py.sorted(byName.filter { Py.truthy($0["updated_at"]) }) {
+            let c = Py.cmp(Py.str($0["updated_at"]), Py.str($1["updated_at"]))
+            return order == "modified_desc" ? c > 0 : c < 0     // a stable sort either way, as Python's reverse=True
+        }
+        return dated + byName.filter { !Py.truthy($0["updated_at"]) }
+    }
+
+    /// The entries of a vault the list shows: live (or archived), matching `query`.
+    public func entries(_ vaultId: String, query: String = "", archived: Bool = false,
+                        order: String = "modified_desc") -> [Obj] {
+        let all = Entries.accountsOf(data[vaultId] ?? Obj()).filter { Entries.isArchived($0) == archived }
+        let q = Py.strip(query).lowercased()
+        let found = q.isEmpty ? all : all.filter { e in
+            ["site", "username", "url"].contains { Py.text(e, $0).lowercased().contains(q) }
+        }
+        if archived {
+            return Py.sorted(found) { Py.cmp(Py.text($0, "archived_at"), Py.text($1, "archived_at")) > 0 }
+        }
+        return sorted(found, order)
+    }
+
+    /// "All vaults" (the PC's list with every vault at once): the entries of
+    /// every vault, searched and ordered together, each with its vault.
+    public func allEntries(_ query: String = "", order: String = "modified_desc") -> [(String, Obj)] {
+        var home: [ObjectIdentifier: String] = [:]
+        var all: [Obj] = []
+        for id in account.vaultIds() where data[id] != nil {
+            for e in entries(id, query: query, order: order) {
+                home[ObjectIdentifier(e)] = id
+                all.append(e)
+            }
+        }
+        return sorted(all, order).map { (home[ObjectIdentifier($0)]!, $0) }
+    }
+
+    public func find(_ vaultId: String, _ entryId: String) -> Obj? { data[vaultId].flatMap { Entries.findEntry($0, entryId) } }
+
+    // ------------------------------------------------------------------ changing
+    /// Change a vault: `change` edits its data, then what changed goes into
+    /// the signed change log and the vault is written. Nothing is written,
+    /// and ReadOnlyVault raised, for a vault this account may only read.
+    @discardableResult
+    public func change<T>(_ vaultId: String, _ change: (Obj) throws -> T) throws -> T {
+        let file = try account.vaultFile(vaultId)
+        if !account.canWrite(vaultId) {
+            throw ReadOnlyVault(account.needsNewerApp(vaultId)
+                ? "\u{201C}\(file.name)\u{201D} was changed by a newer SecretSpace: update this one to change it."
+                : "\u{201C}\(file.name)\u{201D} is shared with you for reading only.")
+        }
+        guard let current = data[vaultId] else { throw NotFoundError("The vault \u{201C}\(file.name)\u{201D} is not open.") }
+        let before = Py.deepCopyObj(current)
+        let working = Py.deepCopyObj(current)
+        let result = try change(working)
+        try Changelog.record(working, before, account.username, account.keyset, file.hex, file.fmt)
+        try file.save(working)
+        data[vaultId] = working
+        return result
+    }
+
+    @discardableResult
+    public func add(_ vaultId: String, _ site: String, _ username: String, _ password: String, notes: String = "",
+                    totp: String = "", url: String = "") throws -> Obj {
+        try change(vaultId) { Entries.addAccount($0, site, username, password, notes: notes, totp: totp, url: url) }
+    }
+
+    @discardableResult
+    public func edit(_ vaultId: String, _ entryId: String, _ fields: [(String, String?)]) throws -> Bool {
+        try change(vaultId) {
+            guard let e = Entries.findEntry($0, entryId) else { throw NotFoundError("That entry is gone.") }
+            return try Entries.updateEntry(e, fields)
+        }
+    }
+
+    @discardableResult
+    public func edit(_ vaultId: String, _ entryId: String, _ fields: KeyValuePairs<String, String?>) throws -> Bool {
+        try edit(vaultId, entryId, fields.map { ($0.key, $0.value) })
+    }
+
+    @discardableResult
+    public func archive(_ vaultId: String, _ entryId: String) throws -> Bool { try change(vaultId) { Entries.archiveAccount($0, entryId) } }
+    @discardableResult
+    public func restore(_ vaultId: String, _ entryId: String) throws -> Bool { try change(vaultId) { Entries.restoreAccount($0, entryId) } }
+    @discardableResult
+    public func purge(_ vaultId: String, _ entryId: String) throws -> Bool { try change(vaultId) { Entries.purgeAccount($0, entryId) } }
+    @discardableResult
+    public func revert(_ vaultId: String, _ entryId: String, _ rid: String) throws -> Bool {
+        try change(vaultId) { d in Entries.findEntry(d, entryId).map { Entries.revertEntry($0, rid) } ?? false }
+    }
+    public func clearHistory(_ vaultId: String, _ entryId: String) throws {
+        try change(vaultId) { d in if let e = Entries.findEntry(d, entryId) { Entries.clearHistory(e) } }
+    }
+
+    /// Move a live entry to another vault; the original goes once the copy has arrived.
+    @discardableResult
+    public func move(_ fromId: String, _ entryId: String, _ toId: String) throws -> Obj? {
+        if !account.canWrite(toId) {
+            throw ReadOnlyVault("\u{201C}\(try account.vaultFile(toId).name)\u{201D} is shared with you for reading only.")
+        }
+        var moved: Obj? = nil
+        try change(fromId) { source in
+            guard let current = self.data[toId] else { return }
+            let target = Py.deepCopyObj(current)
+            moved = Entries.move(source, target, entryId, toId)
+            if moved == nil { return }
+            try self.change(toId) { t in t.clear(); t.putAll(target) }
+        }
+        try finishMoves()
+        return moved
+    }
+
+    // ------------------------------------------------------------------ the vaults (the PC's Vaults window)
+    /// A new, empty vault on this phone; the next Sync puts it on the server.
+    @discardableResult
+    public func createVault(_ name: String) throws -> String {
+        let made = try account.createVault(name)
+        data[made.hex] = try made.load()
+        return made.hex
+    }
+
+    /// The owner's new name for a vault; told to the server at the next Sync.
+    public func renameVault(_ vaultId: String, _ name: String) throws {
+        if account.vaultRole(vaultId) != AccountStore.ROLE_OWNER {
+            throw ReadOnlyVault("Only an owner of \u{201C}\(try account.vaultFile(vaultId).name)\u{201D} can rename it.")
+        }
+        try account.renameVault(vaultId, name)
+    }
+
+    /// Delete it (or leave someone else's), on the server first.
+    public func deleteVault(_ vaultId: String) throws {
+        try AccountSync.deleteVault(account, vaultId)
+        data[vaultId] = nil
+    }
+
+    /// Right after the unlock (AccountSync.checkMembership): the vaults this
+    /// account was removed from go now, not at the next Sync. Their names.
+    @discardableResult
+    public func checkMembership() throws -> [String] {
+        let removed = try AccountSync.checkMembership(account)
+        if !removed.isEmpty {
+            let kept = Set(account.vaultIds())
+            data = data.filter { kept.contains($0.key) }
+        }
+        return removed
+    }
+
+    /// A vault deleted elsewhere and kept here goes back on the server at the next Sync.
+    public func putVaultBack(_ vaultId: String) throws { try AccountSync.putVaultBack(account, vaultId) }
+
+    // ------------------------------------------------------------------ sharing (the PC's Members window)
+    /// Why the vault cannot be shared now, or "".
+    public func whyNotShare(_ vaultId: String) -> String { AccountSync.whyNotShare(account, vaultId) }
+
+    public func members(_ vaultId: String) throws -> [AccountSync.Member] {
+        try AccountSync.sharing(account) { try AccountSync.listMembers(account, $0, vaultId) }
+    }
+
+    /// Someone's keys from the server, to compare their fingerprint before sharing or trusting them.
+    public func lookUp(_ username: String) throws -> AccountSync.ContactKeys {
+        try AccountSync.sharing(account) { try AccountSync.lookupContact(account, $0, Py.strip(username)) }
+    }
+
+    /// After the fingerprint was compared and matched.
+    public func share(_ vaultId: String, _ keys: AccountSync.ContactKeys, _ role: String) throws {
+        try AccountSync.sharing(account) { try AccountSync.shareVault(account, $0, vaultId, keys, role) }
+    }
+
+    /// Members -> Check: the fingerprint matched, so this phone trusts these keys from now on.
+    public func trust(_ keys: AccountSync.ContactKeys) throws { try AccountSync.trustContact(account, keys, true) }
+
+    public func setRole(_ vaultId: String, _ username: String, _ role: String) throws {
+        try AccountSync.sharing(account) { _ = try $0.putMember(vaultId, username, role) }
+    }
+
+    /// A new key for the vault, taking `remove` out in the same step; the vault is synced first.
+    public func changeKey(_ vaultId: String, remove: [String] = []) throws {
+        guard let local = data[vaultId] else { throw NotFoundError("That vault is not open.") }
+        data[vaultId] = try AccountSync.sharing(account) {
+            try AccountSync.changeKey(account, $0, vaultId, local, remove: remove)
+        }
+    }
+
+    // ------------------------------------------------------------------ import and export (the PC's dialogs)
+    public struct ImportPlan {
+        public let rows: [Importers.Row]
+        public let duplicates: Int
+        public let dropped: [String]
+        public var carried: [String] { Importers.importedFields(rows) }
+    }
+
+    /// What an import would add to the vault (dialogs._finish_import): rows
+    /// that carry something, a nameless one called "(unknown)", and none that
+    /// is already there or twice in the file (same name, username, password).
+    public func planImport(_ vaultId: String, _ parsed: Importers.Result) -> ImportPlan {
+        var seen = Set(Entries.accountsOf(data[vaultId] ?? Obj()).map {
+            Py.dumps(PyList([Py.text($0, "site"), Py.text($0, "username"), Py.text($0, "password")]))
+        })
+        var fresh: [Importers.Row] = []
+        var duplicates = 0
+        for row in parsed.rows {
+            if row.site.isEmpty && row.username.isEmpty && row.password.isEmpty { continue }
+            let named = row.site.isEmpty ? Importers.Row("(unknown)", row.username, row.password, row.notes, row.totp, row.url) : row
+            if !seen.insert(Py.dumps(PyList([named.site, named.username, named.password]))).inserted {
+                duplicates += 1
+            } else {
+                fresh.append(named)
+            }
+        }
+        return ImportPlan(rows: fresh, duplicates: duplicates, dropped: parsed.dropped)
+    }
+
+    /// Add the planned rows in one change (one line in the log for many); a non-web address is not kept.
+    @discardableResult
+    public func importRows(_ vaultId: String, _ rows: [Importers.Row]) throws -> Int {
+        try change(vaultId) { d in
+            for r in rows {
+                Entries.addAccount(d, r.site, r.username, r.password, notes: r.notes, totp: r.totp,
+                                   url: Weblink.openable(r.url) ?? "")
+            }
+            return rows.count
+        }
+    }
+
+    // ------------------------------------------------------------------ activity (the PC's Activity window)
+    public struct ActivityRow {
+        public let at: String, by: String, what: String
+        /// Changelog.OK, BAD or UNKNOWN.
+        public let state: String
+    }
+
+    /// The vault's change log, newest first (the last 200), each line's signature checked.
+    public func activity(_ vaultId: String) throws -> [ActivityRow] {
+        let hex = try account.vaultFile(vaultId).hex
+        return Changelog.linesOf(data[vaultId]).suffix(Self.ACTIVITY_SHOWN).reversed().map { line in
+            let by = Py.text(line, "by")
+            return ActivityRow(at: Py.text(line, "at"), by: by, what: Changelog.describe(line),
+                               state: Changelog.check(line, hex, account.signingKeyFor(by)))
+        }
+    }
+
+    /// Fetch the keys of people this phone has not met, so their lines can be checked (not marked as compared).
+    public func fetchKeys(_ names: [String]) throws {
+        try AccountSync.sharing(account) { server in
+            for who in names {
+                guard let keys = try? AccountSync.lookupContact(account, server, who) else { continue }  // no such account any more
+                if keys.status == "new" { try AccountSync.trustContact(account, keys, false) }
+            }
+        }
+    }
+
+    /// What the server noted about the vault, newest first: (when, "who did what · from where"). Owners only.
+    public func serverLog(_ vaultId: String) throws -> [(String, String)] {
+        try AccountSync.sharing(account) { try $0.vaultLog(vaultId) }.reversed().map { line in
+            let plain = Py.native(line) as! Obj
+            let address = Py.text(plain, "address")
+            return (Py.text(plain, "at"), (plain.contains("by") ? Py.str(plain["by"]) : "?") + " " +
+                    Changelog.describeServerLine(plain) + (address.isEmpty ? "" : "   \u{00B7}   from \(address)"))
+        }
+    }
+
+    /// Where a vault lives, in words (the PC's vaults_ui._status); `true` when it is a warning.
+    public func vaultStatus(_ vaultId: String) -> (String, Bool) {
+        if vaultId == account.personalId { return ("Your own vault. It comes with the account.", false) }
+        let record = account.vaultRecord(vaultId)
+        let role = account.vaultRole(vaultId)
+        if record.flag("gone_from_server") {
+            return (role != AccountStore.ROLE_OWNER
+                    ? "No longer shared with you, or deleted. Kept on this phone only, and no longer synced."
+                    : "Deleted on another device. Kept on this phone only, and no longer synced.", true)
+        }
+        if account.server == nil { return ("On this phone.", false) }
+        if record.flag("on_server") {
+            let others = (record.int("members") ?? 1) - 1
+            if role != AccountStore.ROLE_OWNER {
+                return ("Shared with you \u{2014} you are \(role == AccountStore.ROLE_EDITOR ? "an editor" : "a reader").", false)
+            }
+            if others > 0 { return ("Shared with \(others) other \(others == 1 ? "person" : "people").", false) }
+            return ("On the server \u{2014} your other devices get it when they sync.", false)
+        }
+        return ("On this phone until the next sync puts it on the server.", false)
+    }
+
+    // ------------------------------------------------------------------ housekeeping
+    /// vault.archive_purge_days: 0 = keep archived entries until deleted by hand.
+    public func purgeDays(_ vaultId: String) -> Int {
+        let days: Int
+        switch data[vaultId]?["archive_purge_days"] {
+        case let r as Bool: days = r ? 1 : 0
+        case let r as Int: days = r
+        case let r as String: days = Int(Py.strip(r)) ?? 0
+        case let r as Double: days = r.isFinite && abs(r) < 1e9 ? Int(r) : 0
+        default: days = 0
+        }
+        return (1...3650).contains(days) ? days : 0
+    }
+
+    public func setPurgeDays(_ vaultId: String, _ days: Int) throws {
+        try change(vaultId) { d in if days > 0 { d["archive_purge_days"] = days } else { d.remove("archive_purge_days") } }
+    }
+
+    static func isStamp(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        guard u.count == 20 else { return false }
+        for (i, c) in u.enumerated() {
+            switch i {
+            case 4, 7: if c != UInt8(ascii: "-") { return false }
+            case 10: if c != UInt8(ascii: "T") { return false }
+            case 13, 16: if c != UInt8(ascii: ":") { return false }
+            case 19: if c != UInt8(ascii: "Z") { return false }
+            default: if !(0x30...0x39).contains(c) { return false }
+            }
+        }
+        return true
+    }
+
+    /// Archived entries past each vault's keep-for limit go; returns how many.
+    @discardableResult
+    public func autoPurge(now: Date = Date()) throws -> Int {
+        var total = 0
+        for id in account.vaultIds() where data[id] != nil {
+            let days = purgeDays(id)
+            if days == 0 || !account.canWrite(id) { continue }
+            let cutoff = UTC.stamp(now.timeIntervalSince1970 - Double(days) * 86400)
+            let doomed = Entries.accountsOf(data[id]!).filter {
+                guard Entries.isArchived($0), let at = $0["archived_at"] as? String, Self.isStamp(at) else { return false }
+                return Py.less(at, cutoff)
+            }.map { $0["id"] as! String }
+            if doomed.isEmpty { continue }
+            try change(id) { d in for e in doomed { Entries.purgeAccount(d, e) } }
+            total += doomed.count
+        }
+        return total
+    }
+
+    /// moves.arrived_in + settle: originals whose copy is on the server (or on disk) go.
+    @discardableResult
+    public func finishMoves() throws -> [String] {
+        var synced: [String: [Any?]] = [:]
+        func arrived(_ vaultId: String?, _ entryId: String?) -> Bool {
+            guard let vaultId, data[vaultId] != nil else { return false }
+            if synced[vaultId] == nil {
+                var there: Obj? = nil
+                if let file = try? account.vaultFile(vaultId) {
+                    there = account.server != nil ? file.loadBase() : (file.hasFile ? try? file.load() : nil)
+                }
+                synced[vaultId] = Entries.accountsOf(there ?? Entries.emptyVault()).map { $0["id"] }
+            }
+            return Py.isIn(entryId, synced[vaultId]!)
+        }
+        var changed: [String] = []
+        for id in account.vaultIds() where data[id] != nil {
+            if !account.canWrite(id) { continue }
+            let probe = Py.deepCopyObj(data[id]!)
+            if Entries.settle(probe, arrived) > 0 {
+                try change(id) { d in Entries.settle(d, arrived) }
+                changed.append(id)
+            }
+        }
+        return changed
+    }
+
+    // ------------------------------------------------------------------ Sync
+    public final class SyncReport {
+        public internal(set) var changes: [String] = []
+        public internal(set) var readOnly: [String] = []
+        public internal(set) var tooNew: [String] = []
+        public internal(set) var leftForLater: [String] = []
+        public internal(set) var vaultList: AccountSync.VaultChanges? = nil
+    }
+
+    /// One press of Sync (the PC's account_sync_ui.run_sync): log in once,
+    /// make the list of vaults the same here and there, then sync each vault.
+    /// When one has conflicts, `decide(vault name, result)` is asked for a
+    /// choice per conflict id (Merge.KEEP_*), or nil to leave that vault for
+    /// the next Sync. Runs off the main thread; `decide` may wait for the user.
+    @discardableResult
+    public func sync(_ decide: (String, Merge.Result) throws -> [String: String]?) throws -> SyncReport {
+        let report = SyncReport()
+        let server = try AccountSync.loggedIn(account)
+        defer { server.logout() }
+        report.vaultList = try AccountSync.reconcileVaults(account, server)
+        var queue = try AccountSync.syncableVaults(account, server)
+        load()
+        var movesDone = false
+        while true {
+            if queue.isEmpty && !movesDone {
+                movesDone = true
+                let syncable = try AccountSync.syncableVaults(account, server)
+                queue += try finishMoves().filter { syncable.contains($0) }
+            }
+            if queue.isEmpty { break }
+            let id = queue.removeFirst()
+            try syncOne(server, id, decide, report, retry: true)
+        }
+        return report
+    }
+
+    private func syncOne(_ server: AccountServer, _ id: String, _ decide: (String, Merge.Result) throws -> [String: String]?,
+                         _ report: SyncReport, retry: Bool) throws {
+        let session = try VaultSync(account, server, id)
+        let name = session.file.name
+        do {
+            guard let local = data[id] else { return }
+            let result = try session.prepare(local)
+            if !session.hasWork() { return }
+            var choices: [String: String]? = nil
+            if !result.conflicts.isEmpty {
+                guard let decided = try decide(name, result) else {
+                    report.leftForLater.append(name)
+                    return
+                }
+                choices = decided
+            }
+            data[id] = try session.commit(local, choices)
+            if result.pulled > 0 || !result.conflicts.isEmpty { report.changes.append("\(name): \(result.summary())") }
+            if !account.canWrite(id) && result.needsPush { report.readOnly.append(name) }
+        } catch let e as Conflict409 {
+            if !retry { throw e }
+            try syncOne(server, id, decide, report, retry: false)      // the server moved on: merge again
+        } catch is NeedsNewerApp {
+            report.tooNew.append(name)
+        }
+    }
+}

@@ -34,7 +34,7 @@ let package = Package(
         .testTarget(
             name: "SecretSpaceCoreTests",
             dependencies: ["SecretSpaceCore"],
-            resources: [.copy("vectors.json")]
+            resources: [.copy("vectors.json"), .copy("merge-vectors.json")]
         ),
     ]
 )

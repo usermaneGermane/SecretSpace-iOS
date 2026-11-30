@@ -1,0 +1,435 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(Security)
+import Security
+#endif
+#if canImport(Glibc)
+import Glibc
+#endif
+
+/// Anything that stopped a sync, phrased for the user.
+open class SyncError: SecretSpaceError, @unchecked Sendable {}
+public final class Conflict409: SyncError, @unchecked Sendable {}
+public final class ServerUnreachable: SyncError, @unchecked Sendable {}
+public final class LoginFailed: SyncError, @unchecked Sendable {}
+public final class KeyNotTrusted: SyncError, @unchecked Sendable {}
+public final class KeyChanged: SyncError, @unchecked Sendable {}
+public final class NeedsNewerApp: SyncError, @unchecked Sendable {}
+
+/// One HTTP exchange, waited for (the core is synchronous, as on the PC and
+/// Android: the app calls it off the main thread).
+enum Http {
+    final class Box: @unchecked Sendable {
+        var data = Data()
+        var status = 0
+        var error: Error?
+    }
+
+    static func send(_ request: URLRequest, session: URLSession) -> (Data, Int, Error?) {
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        let task = session.dataTask(with: request) { data, response, error in
+            box.data = data ?? Data()
+            box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            box.error = error
+            done.signal()
+        }
+        task.resume()
+        done.wait()
+        return (box.data, box.status, box.error)
+    }
+}
+
+/// The certificates a private server is trusted by: exactly those in its
+/// certificate file (PEM or DER), never the system's list.
+final class PinnedTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let certificates: [Data]                 // DER
+    private let lock = NSLock()
+    private var _rejected: String? = nil
+    var rejected: String? {
+        get { lock.lock(); defer { lock.unlock() }; return _rejected }
+        set { lock.lock(); _rejected = newValue; lock.unlock() }
+    }
+
+    init(_ certificates: [Data]) { self.certificates = certificates }
+
+    /// The DER certificates in a PEM or DER file, or nil when there are none.
+    static func load(_ path: String) -> [Data]? {
+        guard let raw = FileManager.default.contents(atPath: path), !raw.isEmpty else { return nil }
+        let text = String(decoding: raw, as: UTF8.self)
+        var found: [Data] = []
+        var rest = Substring(text)
+        while let begin = rest.range(of: "-----BEGIN CERTIFICATE-----"),
+              let end = rest.range(of: "-----END CERTIFICATE-----", range: begin.upperBound..<rest.endIndex) {
+            let body = rest[begin.upperBound..<end.lowerBound].filter { !$0.isWhitespace }
+            guard let der = Data(base64Encoded: String(body)) else { return nil }
+            found.append(der)
+            rest = rest[end.upperBound...]
+        }
+        if found.isEmpty && !text.contains("-----BEGIN") { found = [raw] }      // a DER file
+        return found.isEmpty ? nil : found
+    }
+
+    /// The same certificates as PEM text (what libcurl reads off Apple platforms).
+    var pem: String {
+        certificates.map { der in
+            let b64 = der.base64EncodedString()
+            var lines: [String] = []
+            var i = b64.startIndex
+            while i < b64.endIndex {
+                let j = b64.index(i, offsetBy: 64, limitedBy: b64.endIndex) ?? b64.endIndex
+                lines.append(String(b64[i..<j]))
+                i = j
+            }
+            return "-----BEGIN CERTIFICATE-----\n" + lines.joined(separator: "\n") + "\n-----END CERTIFICATE-----\n"
+        }.joined()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)                       // never follow a redirect
+    }
+
+    #if canImport(Security)
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let anchors = certificates.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+        SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, challenge.protectionSpace.host as CFString))
+        SecTrustSetAnchorCertificates(trust, anchors as CFArray)
+        SecTrustSetAnchorCertificatesOnly(trust, true)
+        var error: CFError?
+        if !anchors.isEmpty && SecTrustEvaluateWithError(trust, &error) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            rejected = error.map { CFErrorCopyDescription($0) as String } ?? "not the server's certificate"
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+    #endif
+}
+
+/// The server's API v2 (the PC's account_sync.AccountServer on
+/// sync_client's transport). `token` is the session once `login` ran.
+///
+/// A private server has a self-signed certificate: with a `caFile` only that
+/// certificate is trusted. On Apple platforms the session's delegate checks
+/// the server against it (SecTrust with it as the only anchor, host name
+/// included). Elsewhere (Linux, where the tests run) FoundationNetworking
+/// has no trust delegate; libcurl is given the file instead, through
+/// URLSessionCertificateAuthorityInfoFile -- process-wide, so set per request.
+public final class AccountServer {
+    public static let API_VERSION = 2
+    public static let FEATURE_VAULTS = "vaults"
+    public static let FEATURE_SHARING = "sharing"
+    public static let FEATURE_RECOVERY = "recovery"
+    public static let FEATURE_SIGNED_KEYS = "signed-keys"
+    public static let FEATURE_FORMAT_2 = "format-2"
+    public static let MIN_SERVER = "2.1.0"
+    public static let CLIENT_HEADER = "X-SecretSpace-Client"
+
+    /// A name in a path: everything but A-Z a-z 0-9 - . _ ~ percent-encoded.
+    public static func quote(_ name: String) -> String {
+        var out = ""
+        for b in name.utf8 {
+            let c = Unicode.Scalar(b)
+            if (b < 0x80) && (c.properties.isAlphabetic || ("0"..."9").contains(c) || "-._~".unicodeScalars.contains(c)) {
+                out.unicodeScalars.append(c)
+            } else {
+                out += String(format: "%%%02X", b)
+            }
+        }
+        return out
+    }
+
+    public let url: String
+    let caFile: String
+    let timeout: TimeInterval
+    public var token = ""
+    public private(set) var version = ""
+    private var features: [String]? = nil
+    private var trust: PinnedTrust? = nil
+    private var trustLoaded = false
+    private var pemPath: String? = nil
+    private var _session: URLSession? = nil
+
+    /// One session per server object; its delegate holds the pinned certificates.
+    private func session() -> URLSession {
+        if let s = _session { return s }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout * 3
+        config.urlCache = nil
+        let s = URLSession(configuration: config, delegate: trust ?? PinnedTrust([]), delegateQueue: nil)
+        _session = s
+        return s
+    }
+
+    public init(_ url: String, caFile: String = "", timeoutMs: Int = 20_000) throws {
+        var u = Substring(url)
+        while u.hasSuffix("/") { u = u.dropLast() }
+        self.url = String(u)
+        self.caFile = caFile
+        self.timeout = TimeInterval(timeoutMs) / 1000
+        if self.url.isEmpty { throw SyncError("No server address configured.") }
+    }
+
+    deinit {
+        _session?.finishTasksAndInvalidate()
+        if let pemPath { unlink(pemPath) }
+    }
+
+    /// The pinned certificates, read once (nil: the system's trust, or plain HTTP).
+    private func pinned() throws -> PinnedTrust? {
+        if trustLoaded { return trust }
+        trustLoaded = true
+        guard url.lowercased().hasPrefix("https://"), !caFile.isEmpty else { return nil }
+        guard let certs = PinnedTrust.load(caFile) else {
+            throw SyncError("The server's certificate file cannot be read (\(caFile)).")
+        }
+        trust = PinnedTrust(certs)
+        #if !canImport(Security)
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("secretspace-ca-\(UUID().uuidString).pem").path
+        try? Disk.writeText(URL(fileURLWithPath: path), trust!.pem)
+        pemPath = path
+        #endif
+        return trust
+    }
+
+    static func isCertificateError(_ e: URLError) -> Bool {
+        [.serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
+         .serverCertificateNotYetValid, .secureConnectionFailed, .clientCertificateRejected,
+         .clientCertificateRequired].contains(e.code)
+    }
+
+    static func isUnreachable(_ e: URLError) -> Bool {
+        [.cannotConnectToHost, .cannotFindHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
+         .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed, .callIsActive].contains(e.code)
+    }
+
+    /// One call. Answers are JSON objects.
+    @discardableResult
+    func request(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:]) throws -> JSON {
+        guard let target = URL(string: url + path), let scheme = target.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", target.host != nil else {
+            throw SyncError("That is not a server address: \(url)")
+        }
+        let trust = try pinned()
+        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("\(AppVersion.PLATFORM)/\(AppVersion.VERSION)", forHTTPHeaderField: Self.CLIENT_HEADER)
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        if let body {
+            request.httpBody = Data(body.dumps().utf8)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        #if !canImport(Security)
+        if scheme == "https", let pemPath {
+            setenv("URLSessionCertificateAuthorityInfoFile", pemPath, 1)
+        } else {
+            unsetenv("URLSessionCertificateAuthorityInfoFile")
+        }
+        #endif
+        trust?.rejected = nil
+        let (data, status, error) = Http.send(request, session: session())
+        if let error {
+            let detail = (error as? URLError).map { "\($0.localizedDescription) [\($0.code.rawValue)]" }
+                ?? error.localizedDescription
+            if let reason = trust?.rejected {
+                throw SyncError("The server's certificate was rejected (\(reason)). If it is self-signed, " +
+                                "give this device the server's certificate file.")
+            }
+            if let e = error as? URLError {
+                if Self.isCertificateError(e) {
+                    throw SyncError("The server's certificate was rejected (\(detail)). If it is self-signed, " +
+                                    "give this device the server's certificate file.")
+                }
+                if Self.isUnreachable(e) {
+                    throw ServerUnreachable("Could not reach \(url) (\(detail)). Check the address, and that this " +
+                                            "phone is on the server's network or VPN.")
+                }
+            }
+            throw SyncError("Unexpected reply from the server: \(detail)")
+        }
+        let text = String(decoding: data, as: UTF8.self)
+        if status >= 400 { throw httpError(status, text) }
+        guard let reply = try? JSON.parse(text), case .object = reply else {
+            throw SyncError("Unexpected reply from the server.")
+        }
+        return reply
+    }
+
+    func httpError(_ status: Int, _ text: String) -> SyncError {
+        let message = (try? JSON.parse(text))?.text("error") ?? ""
+        switch status {
+        case 401: return LoginFailed(message.isEmpty ? "The server did not accept the login." : message)
+        case 409, 428: return Conflict409(message.isEmpty ? "The vault changed on the server." : message)
+        default: return SyncError(message.isEmpty ? "Server error \(status)." : message)
+        }
+    }
+
+    // -- calls -----------------------------------------------------------------
+    static func strings(_ j: JSON?) -> [String] {
+        (j?.arrayValue ?? []).compactMap { v -> String? in
+            switch v {
+            case .string(let s): return s
+            case .int(let i): return String(i)
+            default: return nil
+            }
+        }
+    }
+
+    public func health() throws -> JSON { try request("GET", "/health") }
+
+    public func checkApi() throws {
+        let health = try health()
+        let features = Self.strings(health["features"])
+        self.features = features
+        version = String((health.text("version") ?? "").prefix(32))
+        let needed = health.obj("min_client")?.text(AppVersion.PLATFORM)
+        if Disk.older(AppVersion.VERSION, needed) {
+            throw SyncError("This server needs SecretSpace \(needed!) or newer on this device. Update SecretSpace, " +
+                            "then sync again. Nothing was changed.")
+        }
+        let apis = health["api"]?.arrayValue.map { Self.strings(.array($0)).compactMap { Int($0) } } ?? [1]
+        if !apis.contains(Self.API_VERSION) || !features.contains(Self.FEATURE_FORMAT_2) {
+            throw SyncError("This server is too old for this SecretSpace: it needs SecretSpace Server " +
+                            "\(Self.MIN_SERVER) or newer. Update the server, then sync again. Nothing was changed.")
+        }
+    }
+
+    private func has(_ feature: String) throws -> Bool {
+        if features == nil { features = Self.strings(try health()["features"]) }
+        return features!.contains(feature)
+    }
+
+    public func hasVaults() throws -> Bool { try has(Self.FEATURE_VAULTS) }
+    public func hasSharing() throws -> Bool { try has(Self.FEATURE_SHARING) }
+    public func hasRecovery() throws -> Bool { try has(Self.FEATURE_RECOVERY) }
+    public func hasSignedKeys() throws -> Bool { try has(Self.FEATURE_SIGNED_KEYS) }
+
+    static func obj(_ pairs: (String, String)...) -> JSON { .object(pairs.map { ($0.0, .string($0.1)) }) }
+
+    public func prelogin(_ username: String) throws -> JSON { try request("GET", "/v2/prelogin/" + Self.quote(username)) }
+
+    public func login(_ username: String, _ loginKey: Data) throws {
+        let reply = try request("POST", "/v2/login", Self.obj(("username", username),
+                                                              ("login_key", AccountCrypto.b64(loginKey))))
+        guard let session = reply.text("session") else { throw SyncError("Unexpected reply from the server.") }
+        token = session
+    }
+
+    public func logout() {
+        if token.isEmpty { return }
+        // the session ends on the server by itself if this fails
+        _ = try? request("POST", "/v2/logout", .emptyObject)
+        token = ""
+    }
+
+    public func me() throws -> JSON { try request("GET", "/v2/me") }
+
+    public func putKeyset(_ loginKey: Data, _ sealedKeyset: String) throws {
+        try request("PUT", "/v2/me/keyset", Self.obj(("login_key", AccountCrypto.b64(loginKey)), ("keyset", sealedKeyset)))
+    }
+
+    public func putSigningKey(_ signingKey: String) throws {
+        try request("PUT", "/v2/me/signing-key", Self.obj(("signing_key", signingKey)))
+    }
+
+    public func putRecoveryProof(_ proof: Data) throws {
+        try request("PUT", "/v2/me/recovery-proof", Self.obj(("recovery_proof", AccountCrypto.b64(proof))))
+    }
+
+    /// The account's recovery copy: it opens only with the 12 words.
+    public func recoveryCopy(_ username: String) throws -> JSON { try request("GET", "/v2/recovery/" + Self.quote(username)) }
+
+    /// The same keys under a new password and phrase, proven with the recovery proof.
+    @discardableResult
+    public func recover(_ body: JSON) throws -> JSON { try request("POST", "/v2/recovery", body) }
+
+    public func putRecovery(_ sealedRecovery: String) throws {
+        try request("PUT", "/v2/me/recovery", Self.obj(("recovery", sealedRecovery)))
+    }
+
+    public func publicKeys(_ username: String) throws -> JSON {
+        try request("GET", "/v2/accounts/" + Self.quote(username) + "/public-key")
+    }
+
+    public func members(_ vaultId: String) throws -> JSON { try request("GET", "/v2/vaults/\(vaultId)/members") }
+
+    public func putKeySig(_ vaultId: String, _ keySig: String) throws {
+        try request("PUT", "/v2/vaults/\(vaultId)/key-sig", Self.obj(("key_sig", keySig)))
+    }
+
+    @discardableResult
+    public func createVault(_ vaultId: String, _ sealedName: String, _ wrappedKey: String, _ keySig: String = "") throws -> JSON {
+        try request("POST", "/v2/vaults", Self.obj(("id", vaultId), ("name", sealedName), ("wrapped_key", wrappedKey),
+                                                   ("key_sig", keySig)))
+    }
+
+    @discardableResult
+    public func renameVault(_ vaultId: String, _ sealedName: String) throws -> JSON {
+        try request("PUT", "/v2/vaults/\(vaultId)/name", Self.obj(("name", sealedName)))
+    }
+
+    /// Add a member or change their role; a new member comes with their wrapped key and its signature.
+    @discardableResult
+    public func putMember(_ vaultId: String, _ username: String, _ role: String, wrappedKey: String? = nil,
+                          keySig: String? = nil) throws -> JSON {
+        var body: [(String, JSON)] = [("role", .string(role))]
+        if let wrappedKey, !wrappedKey.isEmpty { body.append(("wrapped_key", .string(wrappedKey))) }
+        if let keySig, !keySig.isEmpty { body.append(("key_sig", .string(keySig))) }
+        return try request("PUT", "/v2/vaults/\(vaultId)/members/" + Self.quote(username), .object(body))
+    }
+
+    /// A new key for the vault: every staying member's copy, the name and the vault under it, in one step.
+    public func rotate(_ vaultId: String, _ body: JSON) throws -> JSON { try request("POST", "/v2/vaults/\(vaultId)/rotate", body) }
+
+    /// What the server itself recorded about the vault (uploads, members, keys), for its owners.
+    public func vaultLog(_ vaultId: String) throws -> [JSON] {
+        (try request("GET", "/v2/vaults/\(vaultId)/log")["lines"]?.arrayValue ?? []).filter {
+            if case .object = $0 { return true }
+            return false
+        }
+    }
+
+    /// The owner deletes the vault for every member.
+    public func deleteVault(_ vaultId: String) throws { try request("DELETE", "/v2/vaults/\(vaultId)") }
+
+    /// A member leaves (or an owner takes `username` out without a new key: not used by the app).
+    public func leaveVault(_ vaultId: String, _ username: String) throws {
+        try request("DELETE", "/v2/vaults/\(vaultId)/members/" + Self.quote(username))
+    }
+
+    public struct Stored {
+        public let blob: String?
+        public let revision: Int
+    }
+
+    public func getVault(_ vaultId: String) throws -> Stored {
+        let reply = try request("GET", "/v2/vaults/\(vaultId)")
+        let blob = reply.text("blob")
+        return Stored(blob: (blob?.isEmpty ?? true) ? nil : blob, revision: reply.int("revision") ?? 0)
+    }
+
+    /// A new revision unless the server moved past `revision` (Conflict409).
+    public func putVault(_ vaultId: String, _ blob: String, _ revision: Int) throws -> Int {
+        let reply = try request("PUT", "/v2/vaults/\(vaultId)", Self.obj(("blob", blob)), headers: ["If-Match": "\(revision)"])
+        return reply.int("revision") ?? (revision + 1)
+    }
+}
+
+/// What a sync base records: the server and revision it was agreed at.
+public func baseOrigin(_ url: String, _ revision: Int) -> Obj {
+    var u = Substring(url)
+    while u.hasSuffix("/") { u = u.dropLast() }
+    return Obj([("url", String(u)), ("revision", revision)])
+}

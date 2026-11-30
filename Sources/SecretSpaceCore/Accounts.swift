@@ -1,0 +1,578 @@
+import Foundation
+
+/// This device does not hold the account's Secret Key: ask for the Emergency Kit.
+public final class SecretKeyNeeded: SecretSpaceError, @unchecked Sendable {
+    public let username: String
+    public init(username: String) {
+        self.username = username
+        super.init("Enter the Secret Key from the Emergency Kit of \u{201C}\(username)\u{201D}.")
+    }
+}
+
+/// An account still in the format of SecretSpace 3. The phone never converts one.
+public final class NeedsConversion: SecretSpaceError, @unchecked Sendable {
+    public let username: String
+    public init(username: String) {
+        self.username = username
+        super.init("The account \u{201C}\(username)\u{201D} is still in the format of SecretSpace 3. Open it once with " +
+                   "SecretSpace on a PC, which converts it, then sign in here again. Nothing was changed.")
+    }
+}
+
+/// The accounts on this device, in the PC's folder layout (accounts.py):
+///
+///     <home>/accounts/<username>/account.json, keyset.ssk, recovery.ssk,
+///                               vaults/<id>.ssv (+ .bak, + .base)
+///
+/// A folder made here opens on the PC (given the PC is told this `home`)
+/// and one made there opens here, Secret Key storage permitting.
+public final class AccountStore {
+    public static let ACCOUNTS_DIR = "accounts"
+    public static let ACCOUNT_FILE = "account.json"
+    public static let KEYSET_FILE = "keyset.ssk"
+    public static let RECOVERY_FILE = "recovery.ssk"
+    public static let VAULTS_DIR = "vaults"
+    public static let VAULT_SUFFIX = ".ssv"
+    public static let ACCOUNT_FORMAT = 2
+    public static let OLD_ACCOUNT_FORMAT = 1
+    public static let MODE_PERSONAL = "personal"
+    public static let PERSONAL_NAME = "Personal"
+    public static let ROLE_OWNER = "owner"
+    public static let ROLE_EDITOR = "editor"
+    public static let ROLE_READER = "reader"
+    public static let ROLES = [ROLE_OWNER, ROLE_EDITOR, ROLE_READER]
+
+    /// A vault name as it is stored, or ValueError saying what is wrong.
+    public static func cleanVaultName(_ name: String?) throws -> String {
+        let clean = Py.split(name ?? "").joined(separator: " ")
+        if clean.isEmpty { throw ValueError("Give the vault a name.") }
+        if Py.len(clean) > AccountCrypto.VAULT_NAME_CHARS || clean.utf8.count > AccountCrypto.VAULT_NAME_BYTES {
+            throw ValueError("A vault name can be up to \(AccountCrypto.VAULT_NAME_CHARS) characters.")
+        }
+        if clean.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) {
+            throw ValueError("A vault name cannot contain control characters.")
+        }
+        return clean
+    }
+
+    public let home: URL
+    public let secrets: SecretStore
+
+    public init(_ home: URL, secrets: SecretStore = PasswordSecretStore()) {
+        self.home = home
+        self.secrets = secrets
+    }
+
+    public var accountsDir: URL { home.appendingPathComponent(Self.ACCOUNTS_DIR) }
+    public func accountDir(_ username: String) throws -> URL {
+        accountsDir.appendingPathComponent(try Disk.validateUsername(username))
+    }
+    func path(_ username: String, _ name: String) throws -> URL { try accountDir(username).appendingPathComponent(name) }
+
+    public func listAccounts() -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: accountsDir.path)) ?? []
+        let found = names.filter { name in
+            (try? Disk.validateUsername(name)) == name
+                && accountsDir.appendingPathComponent(name).appendingPathComponent(Self.ACCOUNT_FILE).isFile
+        }
+        return Py.sorted(found) { Py.less($0.lowercased(), $1.lowercased()) }
+    }
+
+    public func accountExists(_ username: String) -> Bool { (try? path(username, Self.ACCOUNT_FILE))?.isFile ?? false }
+
+    func readAnyInfo(_ username: String) throws -> JSON {
+        let file = try path(username, Self.ACCOUNT_FILE)
+        if !file.isFile { throw NotFoundError("There is no account \u{201C}\(username)\u{201D} on this device.") }
+        guard let info = try? JSON.parse(try file.readString()), case .object = info else {
+            throw StateError("The account file of \u{201C}\(username)\u{201D} is damaged.")
+        }
+        if ![Self.ACCOUNT_FORMAT, Self.OLD_ACCOUNT_FORMAT].contains(info.int("format") ?? -1) {
+            throw StateError("The account \u{201C}\(username)\u{201D} was made by a newer SecretSpace; update this one.")
+        }
+        return info
+    }
+
+    func writeInfo(_ username: String, _ info: JSON) throws {
+        try Disk.writeText(try path(username, Self.ACCOUNT_FILE), Disk.prettyJson(info))
+    }
+
+    /// Open an account: SecretKeyNeeded when this device does not hold the
+    /// Secret Key and none was given, CryptoError("Wrong master password or
+    /// Secret Key.") for a wrong one. A Secret Key typed in is stored once it
+    /// has opened the account.
+    public func unlock(_ username: String, _ password: String, secretKeyText: String? = nil) throws -> Account {
+        var info = try readAnyInfo(username)
+        if info.int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
+        let sealed = try Disk.readText(try path(username, Self.KEYSET_FILE))
+        let typed = try secretKeyText.flatMap { Py.strip($0).isEmpty ? nil : try AccountCrypto.parseSecretKey($0) }
+        let secret: Data
+        if let typed {
+            secret = typed
+        } else {
+            do {
+                secret = try secrets.unprotect(info["secret_key"], username: username, password: password)
+            } catch is SecretKeyUnavailable {
+                throw SecretKeyNeeded(username: username)
+            }
+        }
+        let opened = try AccountCrypto.unlockAccount(username: username, masterPassword: password, secretKey: secret,
+                                                     sealedKeyset: sealed)
+        if let typed {
+            info = info.with(("secret_key", try secrets.protect(typed, username: username, password: password)))
+            try writeInfo(username, info)
+        }
+        return try Account(self, username, info, opened.keyset, secret, opened.loginKey)
+    }
+
+    /// The Secret Key this device keeps for an account, or SecretKeyNeeded --
+    /// also when it is sealed under a password that is no longer the account's.
+    public func storedSecret(_ username: String, _ password: String) throws -> Data {
+        let info = try readAnyInfo(username)
+        do {
+            return try secrets.unprotect(info["secret_key"], username: username, password: password)
+        } catch is SecretKeyUnavailable {
+            throw SecretKeyNeeded(username: username)
+        } catch is CryptoError {
+            throw SecretKeyNeeded(username: username)
+        }
+    }
+
+    /// Write what a server holds for an account onto this device (`me` is
+    /// the server's /v2/me, its keyset already opened by the caller). An
+    /// account already here keeps its vault files; one with the same name and
+    /// another personal vault is someone else's and is left alone.
+    public func adoptFromServer(_ username: String, _ me: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data,
+                                _ password: String, _ server: JSON) throws -> Account {
+        guard let vaultId = me.text("personal_vault") else { throw StateError("The server named no personal vault.") }
+        let folder = try accountDir(username)
+        var info: JSON
+        if accountExists(username) {
+            info = try readAnyInfo(username)
+            if info.text("personal_vault") != vaultId {
+                throw StateError("This device already has a different account called \u{201C}\(username)\u{201D}. Delete it first.")
+            }
+            if info.int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
+        } else if folder.exists {
+            throw StateError("A folder for \u{201C}\(username)\u{201D} is already there (\(folder.path)) but holds no " +
+                             "account. Move it away to use this name.")
+        } else {
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            } catch {
+                throw IOError("Could not make \(folder.path).")
+            }
+            info = .object([
+                ("format", .int(Int64(Self.ACCOUNT_FORMAT))), ("username", .string(username)),
+                ("mode", .string(Self.MODE_PERSONAL)), ("created_at", .string(Disk.utcNow())),
+                ("personal_vault", .string(vaultId)), ("fingerprints_seen", .emptyObject), ("vaults", .emptyObject),
+            ])
+        }
+        info = info.with(("public_key", me["public_key"] ?? .null), ("server", server),
+                         ("secret_key", try secrets.protect(secret, username: username, password: password)))
+            .without("convert")
+        try Disk.writeText(folder.appendingPathComponent(Self.KEYSET_FILE), me.text("keyset") ?? "")
+        try Disk.writeText(folder.appendingPathComponent(Self.RECOVERY_FILE), me.text("recovery") ?? "")
+        try writeInfo(username, info)                       // last: it makes it an account
+        return try Account(self, username, info, keyset, secret, loginKey)
+    }
+
+    /// The recovery copy on this phone (an account in the format of SecretSpace 3 is not opened here).
+    public func readRecoveryCopy(_ username: String) throws -> String {
+        if try readAnyInfo(username).int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
+        return try Disk.readText(try path(username, Self.RECOVERY_FILE))
+    }
+
+    /// After a recovery of an account on this phone only: the same keys under
+    /// the new password and phrase, and the new Secret Key stored for the new
+    /// password. The vault files are not touched (the PC's replace_keys).
+    public func replaceKeys(_ username: String, _ sealedKeyset: String, _ sealedRecovery: String, _ secret: Data,
+                            _ password: String) throws {
+        let info = try readAnyInfo(username)
+        if info.int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
+        try Disk.writeText(try path(username, Self.KEYSET_FILE), sealedKeyset)
+        try Disk.writeText(try path(username, Self.RECOVERY_FILE), sealedRecovery)
+        try writeInfo(username, info.with(("secret_key", try secrets.protect(secret, username: username, password: password))))
+    }
+
+    /// Remove the account's folder. The caller has checked the password.
+    public func deleteAccount(_ username: String) throws {
+        let folder = try accountDir(username)
+        if !folder.appendingPathComponent(Self.ACCOUNT_FILE).isFile {
+            throw NotFoundError("There is no account \u{201C}\(username)\u{201D} on this device.")
+        }
+        try FileManager.default.removeItem(at: folder)
+    }
+}
+
+/// Which vaults a newer app has changed (shared by an account and its vault files).
+final class TooNew {
+    var map: [String: String] = [:]
+}
+
+/// One vault of an unlocked account: id, name and key in memory, its files
+/// on disk (accounts.VaultFile).
+public final class VaultFile {
+    public let id: Data
+    private let key: Data
+    public let name: String
+    public let personal: Bool
+    public let generation: Int
+    public let role: String
+    /// The format the vault has on the server; the file here is always the current one.
+    public let fmt: Format
+    private let tooNew: TooNew
+    public let hex: String
+    public let path: URL
+
+    init(_ folder: URL, _ id: Data, _ key: Data, _ name: String, _ personal: Bool, generation: Int = 0,
+         role: String = AccountStore.ROLE_OWNER, fmt: Format = AccountCrypto.NOW, tooNew: TooNew = TooNew()) {
+        self.id = id; self.key = key; self.name = name; self.personal = personal; self.generation = generation
+        self.role = role; self.fmt = fmt; self.tooNew = tooNew
+        hex = id.hex
+        path = folder.appendingPathComponent(hex + AccountStore.VAULT_SUFFIX)
+    }
+
+    public var basePath: URL { URL(fileURLWithPath: path.path + Disk.BASE_SUFFIX) }
+    var backupPath: URL { URL(fileURLWithPath: path.path + Disk.BACKUP_SUFFIX) }
+    public var hasFile: Bool { path.exists }
+    public var canWrite: Bool { role != AccountStore.ROLE_READER && tooNew.map[hex] == nil }
+
+    private func noteLevel(_ data: Obj) {
+        if Entries.tooNew(data) { tooNew.map[hex] = Entries.neededVersion(data) } else { tooNew.map[hex] = nil }
+    }
+
+    var gen32: UInt32 { UInt32(clamping: generation) }
+
+    /// `data` under this vault's key, as this device stores it (validated in place, as on the PC).
+    public func encrypt(_ data: Obj) throws -> String {
+        try AccountCrypto.encryptVault(vaultKey: key, vaultId: id, keyGeneration: gen32,
+                                       data: Py.json(try Entries.validateVault(data)))
+    }
+
+    /// ... and as the server and the other members' apps expect it: in the vault's own format.
+    public func encryptForServer(_ data: Obj) throws -> String {
+        try AccountCrypto.encryptVault(vaultKey: key, vaultId: id, keyGeneration: gen32,
+                                       data: Py.json(try Entries.validateVault(data)), fmt: fmt)
+    }
+
+    /// A blob of this vault, in either format (it must name this vault).
+    public func decrypt(_ blob: String) throws -> Obj {
+        try Entries.validateVault(Py.native(try AccountCrypto.decryptVault(vaultKey: key, blob: blob, expectVaultId: id)))
+    }
+
+    /// The vault's data; falls back to .bak like the PC does.
+    public func load() throws -> Obj {
+        var first: Error? = nil
+        for file in [path, backupPath] where file.exists {
+            do {
+                let data = try decrypt(try Disk.readText(file))
+                noteLevel(data)
+                return data
+            } catch let e where e is CryptoError || e is ValueError || e is IOError {
+                if first == nil { first = e }
+            }
+        }
+        throw first ?? NotFoundError("The vault \u{201C}\(name)\u{201D} is missing on this device.")
+    }
+
+    public func save(_ data: Obj) throws {
+        Disk.rotateBackup(path)
+        try Disk.writeText(path, try encrypt(data))
+        noteLevel(data)
+    }
+
+    /// The vault as last agreed with the server, or nil.
+    public func loadBase() -> Obj? { try? decrypt(try Disk.readText(basePath)) }
+
+    public func saveBase(_ data: Obj, _ origin: Obj) throws {
+        let copy = data.copy()
+        copy[Disk.BASE_ORIGIN_KEY] = origin
+        try Disk.writeText(basePath, try encrypt(copy))
+    }
+
+    public func sealedName() throws -> String { try AccountCrypto.sealVaultName(vaultKey: key, vaultId: id, name: name, fmt: fmt) }
+    public func openName(_ sealed: String) throws -> String { try AccountCrypto.openVaultName(vaultKey: key, vaultId: id, sealed: sealed) }
+    var vaultKey: Data { key }
+
+    public func removeFiles() {
+        for f in [path, backupPath, basePath] { f.delete() }
+    }
+}
+
+/// An unlocked account: its keys in memory, its files on disk (accounts.Account).
+public final class Account {
+    public let store: AccountStore
+    public let username: String
+    public private(set) var info: JSON
+    public let keyset: Keyset
+    private let secret: Data
+    /// What logs this account in to its server; only ever in memory.
+    public var loginKey: Data?
+    private var vaultKeys: [String: Data] = [:]
+    let tooNew = TooNew()
+    public var serverVersion: String? = nil
+    private let folder: URL
+    private let personalKey: Data
+
+    init(_ store: AccountStore, _ username: String, _ info: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data?) throws {
+        self.store = store
+        self.username = username
+        self.info = info
+        self.keyset = keyset
+        self.secret = secret
+        self.loginKey = loginKey
+        folder = try store.accountDir(username).appendingPathComponent(AccountStore.VAULTS_DIR)
+        personalKey = try AccountCrypto.unb64(keyset["personal_vault_key"], "vault key")
+    }
+
+    public var personalId: String { info.text("personal_vault")! }
+
+    public var fingerprint: String {
+        get throws {
+            AccountCrypto.accountFingerprint(publicKey: try AccountCrypto.publicKeyOf(keyset),
+                                             signingKey: try AccountCrypto.signingKeyOf(keyset))
+        }
+    }
+    public var signingKey: String { get throws { AccountCrypto.b64(try AccountCrypto.signingKeyOf(keyset)) } }
+    public var secretKeyText: String { AccountCrypto.formatSecretKey(secret) }
+
+    private func writeInfo(_ fresh: JSON) throws {
+        try store.writeInfo(username, fresh)
+        info = fresh
+    }
+
+    /// Settings that are this device's own (sync on unlock and the like).
+    public func setInfo(_ key: String, _ value: JSON) throws { try writeInfo(info.with((key, value))) }
+
+    // -- other people ------------------------------------------------------
+    public struct Contact {
+        public let publicKey: Data
+        public let signingKey: Data
+        public let verified: Bool
+    }
+
+    /// The keys this device has seen for another account, or nil.
+    public func contact(_ name: String) -> Contact? {
+        guard let found = info.obj("fingerprints_seen")?.obj(name),
+              let pub = try? AccountCrypto.unb64(found.text("public_key"), "key"),
+              let sig = try? AccountCrypto.unb64(found.text("signing_key"), "key") else { return nil }
+        return Contact(publicKey: pub, signingKey: sig, verified: found.flag("verified"))
+    }
+
+    public func rememberContact(_ name: String, _ publicKey: Data, _ signingKey: Data, _ verified: Bool) throws {
+        let seen = (info.obj("fingerprints_seen") ?? .emptyObject).with((name, .object([
+            ("public_key", .string(AccountCrypto.b64(publicKey))), ("signing_key", .string(AccountCrypto.b64(signingKey))),
+            ("verified", .bool(verified)), ("seen_at", .string(Disk.utcNow())),
+        ])))
+        try writeInfo(info.with(("fingerprints_seen", seen)))
+    }
+
+    public func signingKeyFor(_ name: String) -> Data? {
+        name == username ? try? AccountCrypto.signingKeyOf(keyset) : contact(name)?.signingKey
+    }
+
+    // -- its vaults --------------------------------------------------------
+    private func extra() -> JSON { info.obj("vaults") ?? .emptyObject }
+
+    /// The personal vault first, then the others by name.
+    public func vaultIds() -> [String] {
+        let extra = extra()
+        let others = Py.sorted(extra.keys) { a, b in
+            Py.cmp([(extra[a]?.text("name") ?? "").lowercased(), a], [(extra[b]?.text("name") ?? "").lowercased(), b]) < 0
+        }
+        return [personalId] + others
+    }
+
+    public func vaultRecord(_ vaultId: String) -> JSON { extra().obj(vaultId) ?? .emptyObject }
+
+    public func vaultRole(_ vaultId: String?) -> String {
+        guard let vaultId, vaultId != personalId else { return AccountStore.ROLE_OWNER }
+        if let role = vaultRecord(vaultId).text("role"), AccountStore.ROLES.contains(role) { return role }
+        return AccountStore.ROLE_OWNER
+    }
+
+    public func needsNewerApp(_ vaultId: String?) -> Bool { tooNew.map[vaultId ?? personalId] != nil }
+    public func canWrite(_ vaultId: String?) -> Bool {
+        vaultRole(vaultId) != AccountStore.ROLE_READER && !needsNewerApp(vaultId)
+    }
+
+    public func vaultFormat(_ vaultId: String?) -> Format {
+        guard let vaultId, vaultId != personalId, let wrapped = vaultRecord(vaultId).text("wrapped_key") else {
+            return AccountCrypto.NOW
+        }
+        return (try? AccountCrypto.wrapFormat(wrapped)) ?? AccountCrypto.NOW
+    }
+
+    public func isShared(_ vaultId: String) -> Bool {
+        (vaultRecord(vaultId).int("members") ?? 1) > 1 || vaultRole(vaultId) != AccountStore.ROLE_OWNER
+    }
+
+    public func vaultFile(_ vaultId: String? = nil) throws -> VaultFile {
+        guard let vaultId, vaultId != personalId else {
+            return VaultFile(folder, try personalId.fromHex(), personalKey, AccountStore.PERSONAL_NAME, true, tooNew: tooNew)
+        }
+        guard let record = extra().obj(vaultId) else { throw NotFoundError("This account has no vault \(vaultId).") }
+        let key: Data
+        if let k = vaultKeys[vaultId] {
+            key = k
+        } else {
+            key = try AccountCrypto.unwrapKey(keyset, wrapped: record.text("wrapped_key") ?? "", vaultId: try vaultId.fromHex(),
+                                              member: username)
+            vaultKeys[vaultId] = key
+        }
+        return VaultFile(folder, try vaultId.fromHex(), key, record.text("name") ?? "", false,
+                         generation: record.int("key_generation") ?? 0, role: vaultRole(vaultId),
+                         fmt: vaultFormat(vaultId), tooNew: tooNew)
+    }
+
+    private func nameTaken(_ name: String, except exceptId: String? = nil) -> Bool {
+        let wanted = name.lowercased()
+        if wanted == AccountStore.PERSONAL_NAME.lowercased() { return true }
+        let extra = extra()
+        return extra.keys.contains { id in id != exceptId && extra[id]?.text("name")?.lowercased() == wanted }
+    }
+
+    private func writeVaults(_ extra: JSON) throws { try writeInfo(info.with(("vaults", extra))) }
+
+    /// A further vault, empty, made on this device; its key wrapped to this account.
+    @discardableResult
+    public func createVault(_ name: String) throws -> VaultFile {
+        let clean = try AccountStore.cleanVaultName(name)
+        if nameTaken(clean) { throw ValueError("There is already a vault called \u{201C}\(clean)\u{201D}.") }
+        let id = AccountCrypto.newVaultId()
+        let key = AccountCrypto.newVaultKey()
+        let wrapped = try AccountCrypto.wrapKey(recipientPublic: try AccountCrypto.publicKeyOf(keyset), vaultKey: key,
+                                                vaultId: id, member: username)
+        let made = VaultFile(folder, id, key, clean, false)
+        try made.save(Entries.emptyVault())
+        try writeVaults(extra().with((made.hex, .object([
+            ("name", .string(clean)), ("wrapped_key", .string(wrapped)), ("created_at", .string(Disk.utcNow())),
+            ("on_server", .bool(false)), ("key_signer", .string(username)),
+        ]))))
+        vaultKeys[made.hex] = key
+        return made
+    }
+
+    /// A vault the server holds for this account that this device does not
+    /// have yet. Its key must open with this account's and its name with the
+    /// vault's key, or nothing is written.
+    @discardableResult
+    public func adoptVault(_ vaultId: String, _ wrappedKey: String, _ sealedName: String,
+                           role: String = AccountStore.ROLE_OWNER, keyGeneration: Int = 0, members: Int = 1) throws -> VaultFile {
+        let raw = try vaultId.fromHex()
+        let key = try AccountCrypto.unwrapKey(keyset, wrapped: wrappedKey, vaultId: raw, member: username)
+        let base = try AccountStore.cleanVaultName(try AccountCrypto.openVaultName(vaultKey: key, vaultId: raw, sealed: sealedName))
+        var name = base
+        var n = 2
+        while nameTaken(name, except: vaultId) { name = "\(base) (\(n))"; n += 1 }
+        try writeVaults(extra().with((vaultId, .object([
+            ("name", .string(name)), ("wrapped_key", .string(wrappedKey)), ("created_at", .string(Disk.utcNow())),
+            ("on_server", .bool(true)),
+            ("role", .string(AccountStore.ROLES.contains(role) ? role : AccountStore.ROLE_OWNER)),
+            ("key_generation", .int(Int64(keyGeneration))), ("members", .int(Int64(max(1, members)))),
+        ]))))
+        vaultKeys[vaultId] = key
+        return try vaultFile(vaultId)
+    }
+
+    /// The vault has a new key: take it, and put this device's copy under it.
+    public func rekeyVault(_ vaultId: String, _ wrappedKey: String, _ generation: Int) throws {
+        if vaultId == personalId || !extra().has(vaultId) { throw ValueError("That vault has no key to change.") }
+        let newKey = try AccountCrypto.unwrapKey(keyset, wrapped: wrappedKey, vaultId: try vaultId.fromHex(), member: username)
+        let old = try vaultFile(vaultId)
+        let data = old.hasFile ? try? old.load() : nil
+        let base = old.loadBase()
+        try writeVaults(extra().with((vaultId, vaultRecord(vaultId).with(
+            ("wrapped_key", .string(wrappedKey)), ("key_generation", .int(Int64(generation)))))))
+        vaultKeys[vaultId] = newKey
+        let new = try vaultFile(vaultId)
+        if let data { try new.save(data) } else { old.removeFiles() }
+        new.backupPath.delete()
+        new.basePath.delete()
+        let origin = base?.remove(Disk.BASE_ORIGIN_KEY) as? Obj
+        if let base, let origin, !origin.isEmpty { try new.saveBase(base, origin) }
+    }
+
+    /// `pending` marks a name the server has not been told yet.
+    public func renameVault(_ vaultId: String, _ name: String, pending: Bool = true) throws {
+        let clean = try AccountStore.cleanVaultName(name)
+        if vaultId == personalId || !extra().has(vaultId) { throw ValueError("That vault cannot be renamed.") }
+        if nameTaken(clean, except: vaultId) { throw ValueError("There is already a vault called \u{201C}\(clean)\u{201D}.") }
+        let record = vaultRecord(vaultId)
+        try writeVaults(extra().with((vaultId, record.with(("name", .string(clean)),
+                                                           ("rename_pending", .bool(pending && record.flag("on_server")))))))
+    }
+
+    public func markVault(_ vaultId: String, _ flags: (String, JSON)...) throws {
+        if !extra().has(vaultId) { return }
+        try writeVaults(extra().with((vaultId, vaultRecord(vaultId).with(flags))))
+    }
+
+    public func deleteVault(_ vaultId: String) throws {
+        if vaultId == personalId || !extra().has(vaultId) { throw ValueError("That vault cannot be deleted.") }
+        let target = try vaultFile(vaultId)
+        try writeVaults(extra().without(vaultId))
+        vaultKeys[vaultId] = nil
+        target.removeFiles()
+    }
+
+    // -- the personal vault --------------------------------------------------
+    public func loadVault() throws -> Obj { try vaultFile().load() }
+    public func saveVault(_ data: Obj) throws { try vaultFile().save(data) }
+    public var hasVaultFile: Bool { (try? vaultFile())?.hasFile ?? false }
+
+    // -- the server ----------------------------------------------------------
+    /// {"url", "ca_file"} of the server this account syncs with, or nil.
+    public var server: JSON? {
+        guard let s = info.obj("server"), let url = s.text("url"), !url.isEmpty else { return nil }
+        return s
+    }
+
+    /// Remember the server (nil forgets it); account.json only (the PC's
+    /// Account.set_server). The same server at a changed address keeps what
+    /// this device knows about its vaults there; another server, or none,
+    /// makes them this device's own again, to go on whichever comes next.
+    public func setServer(_ url: String?, caFile: String = "") throws {
+        let before = server?.text("url")
+        var trimmed = Substring(url ?? "")
+        while trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+        let after: String? = trimmed.isEmpty ? nil : String(trimmed)
+        var fresh = info.with(("server", after.map { .object([("url", .string($0)), ("ca_file", .string(caFile))]) } ?? .null))
+        if after != before && !Servers.same(after, before) {
+            let serverOnly: Set<String> = ["on_server", "gone_from_server", "rename_pending", "role", "key_generation", "members"]
+            let extra = extra()
+            fresh = fresh.with(("vaults", .object(extra.keys.map { id in
+                (id, .object((extra[id]?.objectValue ?? []).filter { !serverOnly.contains($0.0) }))
+            })))
+        }
+        try writeInfo(fresh)
+    }
+
+    /// The same keyset under a new password; the vault files are not touched.
+    /// `beforeWrite(sealedKeyset, loginKey)` runs first (AccountSync tells
+    /// the server there): if it throws, nothing changes here either.
+    public func changePassword(_ newPassword: String, beforeWrite: ((String, Data) throws -> Void)? = nil) throws {
+        let (sealed, login) = try AccountCrypto.resealWithNewPassword(username: username, keyset: keyset,
+                                                                      newPassword: newPassword, secretKey: secret)
+        try beforeWrite?(sealed, login)
+        let fresh = info.with(("secret_key", try store.secrets.protect(secret, username: username, password: newPassword)))
+        try Disk.writeText(try store.path(username, AccountStore.KEYSET_FILE), sealed)
+        try writeInfo(fresh)
+        loginKey = login
+    }
+
+    public func checkPassword(_ password: String) -> Bool {
+        guard let sealed = try? Disk.readText(try store.path(username, AccountStore.KEYSET_FILE)) else { return false }
+        return (try? AccountCrypto.unlockAccount(username: username, masterPassword: password, secretKey: secret,
+                                                 sealedKeyset: sealed)) != nil
+    }
+
+    public func setRecovery(_ sealedRecovery: String) throws {
+        try Disk.writeText(try store.path(username, AccountStore.RECOVERY_FILE), sealedRecovery)
+    }
+
+    public func sealedFiles() throws -> [String: String] {
+        ["keyset": try Disk.readText(try store.path(username, AccountStore.KEYSET_FILE)),
+         "recovery": try Disk.readText(try store.path(username, AccountStore.RECOVERY_FILE))]
+    }
+}
