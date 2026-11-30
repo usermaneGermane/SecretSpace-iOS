@@ -1,0 +1,393 @@
+{
+ "source": "SecretSpace-Client-Windows sourceFiles/account_crypto.py",
+ "argon2id": [
+  {
+   "secret": "cGFzc3dvcmQ=",
+   "salt": "6TtH6DpCMmPW0waDui3PyQ==",
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "out": "lvUQflwATh8AbP4j3rb7lkC0PI54Q2Rm1MaVFxsbSUI="
+  },
+  {
+   "secret": "cMOkc3N3w7ZyZC3DvA==",
+   "salt": "vA7GiA+kKSipJlPu/COtPA==",
+   "passes": 2,
+   "memory_kib": 256,
+   "lanes": 2,
+   "out": "Tv+YKLVfHnP5DkKqebD1MbH70ybEB1sMewM8sxBETck="
+  },
+  {
+   "secret": "",
+   "salt": "Um4Ubrb1hwfwnTpWs8hjcQ==",
+   "passes": 3,
+   "memory_kib": 65536,
+   "lanes": 1,
+   "out": "wutkMezcF8waMHHEG57dtXZC/j380d2zrtYXS0dLllk="
+  }
+ ],
+ "secret_keys": [
+  {
+   "raw": "FplVVEWNgcO/29qKLqHLJQ==",
+   "text": "A4-C2MVK-VCFRW-A4HP6-33KFC5-IOLEUD"
+  },
+  {
+   "raw": "qNjWqvXd6u8TfOyspAkRuw==",
+   "text": "A4-VDMNN-KXV3X-VO6E3-45SWKI-CIRXMZ"
+  },
+  {
+   "raw": "uENZGl8R1pFHG03YL+sjTA==",
+   "text": "A4-XBBVS-GS7CH-LJCRY-3JXMC7-2ZDJQH"
+  },
+  {
+   "raw": "ofJaobASqKlXm3oJ4wUhKw==",
+   "text": "A4-UHZFV-INQCK-UKSV4-3PIE6G-BJBFM7"
+  },
+  {
+   "raw": "rubcmDc4RTg+6KvTCyXVUw==",
+   "text": "A4-V3TNZ-GBXHB-CTQPX-IVPJQW-JOVKMV"
+  }
+ ],
+ "secret_key_spellings": [
+  {
+   "text": "a4 c2mvk vcfrw a4hp6 33kfc5 ioleud",
+   "raw": "FplVVEWNgcO/29qKLqHLJQ=="
+  },
+  {
+   "text": "A3-C2MVK-VCFRW-A4HP6-33KFC5-IOLEUY",
+   "raw": "FplVVEWNgcO/29qKLqHLJQ=="
+  }
+ ],
+ "secret_key_errors": [
+  {
+   "text": "",
+   "error": "Enter your Secret Key (it starts with A4-)."
+  },
+  {
+   "text": "B4-AAAAA",
+   "error": "A Secret Key starts with A4- (A3- on an Emergency Kit from SecretSpace 3); check your Emergency Kit."
+  },
+  {
+   "text": "A4-C2MVK-VCFRW-A4HP6-33KFC5-IOLEU",
+   "error": "A Secret Key has 27 characters after A4-; this one has 26."
+  },
+  {
+   "text": "A4-C2MVK-VCFRW-A4HP6-33KFC5-IOLEAD",
+   "error": "That Secret Key has a typo; check it against your Emergency Kit."
+  },
+  {
+   "text": "A4-C20VK-VCFRW-A4HP6-33KFC5-IOLEUD",
+   "error": "A Secret Key uses only A-Z and 2-7; this one also has 0 (0 and 1 are never used: did you mean O or I?)."
+  },
+  {
+   "text": "A4-C2MVK-VCFRW-A4HP6-33KFC5-IOLEUA",
+   "error": "That Secret Key has a typo; check it against your Emergency Kit."
+  }
+ ],
+ "account_keys": [
+  {
+   "password": "correct horse",
+   "username": "alex",
+   "salt": "Ahta70lPMEneK2jZN+UcKQ==",
+   "secret_key": "hRJutdsb4Gtxv5WL1iUiuw==",
+   "format": 2,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "auk": "0ZfirbGGVE8WIMh4MXwvelXKr9RMIz8t/HX0JZpDUiY=",
+   "login_key": "JpmA1Py5fkfverUQQG3k90PTm/ue93x1VPRR+2WmFuc="
+  },
+  {
+   "password": "correct horse",
+   "username": "alex",
+   "salt": "Ahta70lPMEneK2jZN+UcKQ==",
+   "secret_key": "hRJutdsb4Gtxv5WL1iUiuw==",
+   "format": 1,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "auk": "SHJ9NV77mde2e1MDu/9D/D/BLBJ0okR4F/EmdT+/xgA=",
+   "login_key": "3+SLLk4/90y6noQ8W9KKrbAlXX5wPaiBh/IZUAZ0ICM="
+  },
+  {
+   "password": "ﬁancé Ω",
+   "username": "Mária",
+   "salt": "GVnOOS5o3M5RlZUlA+ihow==",
+   "secret_key": "LmV8i4tetl4uD6vnqkbBNw==",
+   "format": 2,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "auk": "Wq8Dl37xyQAUwGqKeJsvebggFZJOQ/VCCBF30IVTipQ=",
+   "login_key": "Poy5DzuVBDmpiRL0vBCEf+7i1KtFFydjOr7EAUr51AM="
+  },
+  {
+   "password": "ﬁancé Ω",
+   "username": "Mária",
+   "salt": "GVnOOS5o3M5RlZUlA+ihow==",
+   "secret_key": "LmV8i4tetl4uD6vnqkbBNw==",
+   "format": 1,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "auk": "FopVZDbrgSRvVoTHna+XhPAf6ufRzRpHmkPAErCPD2U=",
+   "login_key": "ECOhlpW2iJCortL0MlyCVVyM0qKfeqNBRSzC+secgKY="
+  },
+  {
+   "password": "x",
+   "username": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "salt": "QBJxT+R6kUnG2Tr2tFoF6Q==",
+   "secret_key": "0x15Dr4selO6fqInCYPTMQ==",
+   "format": 2,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "auk": "Di1MfJOS0DbSLuTbkDU7XN6t+/vEEJMRVeXBNEi+OeU=",
+   "login_key": "dEks0j6uBwty4wWvNVYJI+qh16EsCYbn/FNZD9bj6gc="
+  },
+  {
+   "password": "x",
+   "username": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "salt": "QBJxT+R6kUnG2Tr2tFoF6Q==",
+   "secret_key": "0x15Dr4selO6fqInCYPTMQ==",
+   "format": 1,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "auk": "YF/U2eCrttgCrfGzKadfzscuuPm/nZP4IApnCWS/QMA=",
+   "login_key": "qEpGXeAZo4u1GXjLs5Zd+R/rRO/EKI/ATdAuS8V3GC0="
+  }
+ ],
+ "keysets": [
+  {
+   "username": "alex",
+   "password": "lab-pass-1",
+   "secret_key": "iTLukkqiyI1TNqS3QC2VgA==",
+   "sealed": "U1NLNAIBAAAAQAEB7NDyy35cAYPAGnHLHKgBOwzoxp8DH1V9JrK61JNhvMYuaEqLIdwaK0fMf2X42v1Xk8C3LzqgXZKpuBhVslXkLSWvn/fM0Zs1dWR0gBaejWgK9AP8rzRgSxB/JwvOqkiY474Ici+VWCtdTXCP04/DqUz1NLBi2HBw2wJLgxhSC3pUITinVJC3CCh5LjgxSDgsXcAVrt2R1A2SsFeSGiJTer8k7/E0fyShD1dhufFCSXcqY9CdVLE/xSn31HD7gHlOMJPM7FqAqDsOmYtlMPOPjHJm6ZnkAbAqX8jNkStbHBkHeAUIcH/pJZq7WxkJyKrmQ+9NCglcrNmvy48vcxaq5YBozHaFFnhwUxkK8SH3koIslzbAnm3/Yi7Bjqgx3H4Ao1wnGNaIqlKQkR4T+aEh",
+   "format": 2,
+   "login_key": "kifvBFd3UtqWmWmzmnjtshotSpaWABNgI5sSdpC+NMo=",
+   "keyset": {
+    "ed25519_seed": "3YaBoAWjNyVzGFBWBTNrDmBEkrDKnVJ8pE9eGNDSBjY=",
+    "personal_vault_key": "EvB+pgbbhTICCqrJjs2Bl/DAKNRUnj8XCOfX8jTGRnQ=",
+    "recovery_proof": "OD0S88l9iv45y4Rk2HzpuWiSTBc9sEdinh1w614StDc=",
+    "x25519_private": "wzJWF27u7vJLKXjT4Ns9R81lP7Np3/Rv2RW4SUNe9/A="
+   },
+   "public_key": "oULvtYVITCQLObGgx+veelb1OS3yx+zdwEjfLGwYvW4=",
+   "signing_key": "9IQDd8Hg7FY4OZ3sNsucXK4xEbn4r/nk7fDtOeXBSNc=",
+   "fingerprint": "5553 9351 7039 5663 6533 8682",
+   "signature_of_hello": "cvjDno0UMdQvcc2ItUUMUKkTEx/EhyxtzEh6Lga93/iZMtLFZ8jg5pkgq7lFhDoDUEGtxFKklwg8NzuVkY1FAg==",
+   "recovery_proof": "OD0S88l9iv45y4Rk2HzpuWiSTBc9sEdinh1w614StDc="
+  },
+  {
+   "username": "alex",
+   "password": "lab-pass-1",
+   "secret_key": "BSMa8Kat3/JQu4X92P38sg==",
+   "sealed": "UE1LMwEBAAAAQAEBleenInUREp1eNCo6UpgakyFis0Py72CCdMG3QQPT5OF8rweOw1g1ZPO/edvz8Ey4NLT4/SpmliGHochvd1oi1tWNWL3GEIkfy5sSfzCh1IQCLcR5vQR+vEut+0aCIGLUbsYuoJ3sVUzfFUB0mvpKR+e8YAzRPvPoUKblm1cNmN0ooI9tyaAruzKxemVHlMCQ1iT+xMDE9dXAHkgiiM8Ip5Zg1FSq7srh/gWNB4iP2cp1",
+   "format": 1,
+   "login_key": "6l7czte9YAcZxnd5IKPTY6lsL32hqjTinxxYnds1GxE=",
+   "keyset": {
+    "personal_vault_key": "c2UXmcGN3ifR3Sz323DTtItPjISHoQl2dW8JNokr43o=",
+    "x25519_private": "hhEpmNOzE1AOsnj35wlGtW9ZUybxuonhHF0F95uusVU=",
+    "ed25519_seed": "BuobSQ35GJLIiUtERUHe7KBRiHXrogV6F8S0uROUyEU=",
+    "recovery_proof": "N+K9g3+248NCaVIMHlWtW1ShNApfn00/2WV72Ci1BCA="
+   },
+   "public_key": "00zYqcG/CrVoNCaghQ5ImqcThvyWw3mv30mNOGmkXUc=",
+   "signing_key": "KshipAcmyq9HRvN8/LVVXwacfWALkAuqYBmUceyXd9s=",
+   "fingerprint": "8513 3169 8710 6731 3769 1241",
+   "signature_of_hello": "e0oHh2+FlVWAL3IGFsIEwljsacCEcuVvcnQ9FICBDRusnsO5AZGOGrSkvdDzZAQK2v+6M9N0pyT8eugHdY8FCw==",
+   "recovery_proof": "N+K9g3+248NCaVIMHlWtW1ShNApfn00/2WV72Ci1BCA="
+  }
+ ],
+ "phrases": [
+  {
+   "entropy": "ASEZRokjEq7wQ0ysOPIACg==",
+   "phrase": "abuse angle faculty banner couple first scissors hat promote shy length betray",
+   "username": "alex",
+   "recovery_key": "VyHAD0U6uXtfuA5A7vQJTmm6MIpc7tLSOPUhHtvYn7I=",
+   "recovery_key_old": "EzE6uesN3Dgo0VgVXqxSSOxdlOgtMow1xDECfVl8AJM=",
+   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALwahLwkehA9mUtvvhSXtAn+vCKdpwYLoCLT+4U6WukzgOKbE6CWfbpwpwrs9z6Zbzyb2UWhGYzaohO57cVqBOnrUgsN8RIX1RZL3+/+AFzzNZvz0djN3AWOcaOwEPEssCCmvPmOvFquYaMaAaLQCUyNzhU2bDpaVs5oOPZHR8YDf5a7x3fn7zn7nR91AIBCd4Q1FVksdXCAMuFjboKgSbkEAWSrppMq+RVucXO6w7Bbwwi//1zf0rXO1mxHQhk1OsfmBCdbCRDjw8egz5pmyvhByvNQ4f1JwkfHB33Ob2mao9ZpK99lsmmIr5bHRhix39Kng26/7M0z7TWf7IpsOP/Nx0a95vGW1ortRUnbm7d/RAU4pAhy7pLYpYJ34z/Z",
+   "keyset": {
+    "x25519_private": "G0yY4cetOygNNpFZxRjjOXFBggsbP0oR3zEQ32iuclk=",
+    "personal_vault_key": "RJSqLYFlBzHrrVTXasDZGQIEVFVA2/qFntd69luCm1M=",
+    "ed25519_seed": "1ix132AiHFawKEBNMt3tS8OCoYohIsbUc+6UiVzOJHs=",
+    "recovery_proof": "WyNG/vbaBwimcWdJyLnD/xQ2oDkYzj3DwNYTz+lOALA="
+   }
+  },
+  {
+   "entropy": "FyabbKN/Cev4nJFm3GABzw==",
+   "phrase": "blame crumble swamp eight vacuum vote tiny mutual grocery toast about pair",
+   "username": "alex",
+   "recovery_key": "7HuU1f+Uu37CEwIgLSoi+Cak09yqBMihkoYDg1VXyN4=",
+   "recovery_key_old": "Z28wwWI8Jr2gG9i8CWQyXjs4pKkbQtZEnMPoI4Sp0H8=",
+   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAd6UIgI0fNYjVGusGoNDPUJscBbEiMX1rXc9nlcML+OgQ/kSqg2WRFGQBNB3cP8jT08mZ7aZQg6HIbuW7GvN5N2Sboq/sKC7xraW80oE9det3CCnjs4qp79petV+/c2G8FLl0VUYXU0WzBCXMa93VNUsCI5Vv++7YrPHu/U9/6MOD5e4dVznunYv/Oip5HU5Ha9SsZDJC4SKwDFnP8QETwIdmgda9MyiXJjnqgSGY0dbUTrgYCvhI8/f0t0FlJh2PQ6spuibqIyBWYxMJPE+32lKeXWBYgNjkySfobksyK1sve4zVlw9ODC9NQoqbaCmOPTT1A7PqBeQRXCRWWxw7ECXZiImHD/EWX+LJnlV1I0ELCqqqh7a7jCkKLyU7oS",
+   "keyset": {
+    "x25519_private": "RJSqLYFlBzHrrVTXasDZGQIEVFVA2/qFntd69luCm1M=",
+    "personal_vault_key": "1ix132AiHFawKEBNMt3tS8OCoYohIsbUc+6UiVzOJHs=",
+    "ed25519_seed": "WyNG/vbaBwimcWdJyLnD/xQ2oDkYzj3DwNYTz+lOALA=",
+    "recovery_proof": "Tat/G7VNXbIi+VMnR4GNH8tlubEwzwrsM3aVE1fK+z0="
+   }
+  },
+  {
+   "entropy": "PSvqVJ1yQsZooW/GNhvxSw==",
+   "phrase": "diamond gap news depend category glimpse penalty combine shiver radio wisdom note",
+   "username": "alex",
+   "recovery_key": "r07i3aPJO5lJpxqqa2gmhNbe9v+Bn0UCFTgT5gJFvXU=",
+   "recovery_key_old": "i/GQJmbAI/dRWv6zVth1K6EtzNBSUpbC+TxOx6igH64=",
+   "sealed_recovery": "U1NLNAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKfG23mft7CKK1C52IWp73oVyXXjDt4EEu1e+cw5PlKaNEPGhe7kwdA24+yZKrSaIgV8gcoWCzRepwnsgEdTo3duTXeDTYPXvrt4qtaJv2zomcbTHz9y9YwKh26/Osn+zaUFiqfWNfI12IOq/aUXaWwxeOaGWTJUfH+vuIAqCdB9U42rCz5sLfbbqDdOmxa2mbM/H48ST6R4zbN/NLppNhlOEEfEIGoQiiqpFiceDBF8az2oQgNH8bP/RVpGzdZf/GtS/hRrHkMnh78NlbITDjvL2MtnPulhZjx27N+3+CLcJ4qk1jD8rXb20YWuKQ2oEI/Htj5sT9B6iGxs3pUxnG39Bxl1VfwvuYWj6ex5U5iq+5U0NsJwk8QZ4rJFGiFy",
+   "keyset": {
+    "x25519_private": "1ix132AiHFawKEBNMt3tS8OCoYohIsbUc+6UiVzOJHs=",
+    "personal_vault_key": "WyNG/vbaBwimcWdJyLnD/xQ2oDkYzj3DwNYTz+lOALA=",
+    "ed25519_seed": "Tat/G7VNXbIi+VMnR4GNH8tlubEwzwrsM3aVE1fK+z0=",
+    "recovery_proof": "jJplMnfHtctibGr1B+Q3TGb/UdM6C88dYiN5KxprKJk="
+   }
+  }
+ ],
+ "phrase_errors": [
+  {
+   "phrase": "abuse angle faculty banner couple first scissors hat promote shy length",
+   "error": "The recovery phrase has 12 words; 11 were entered."
+  },
+  {
+   "phrase": "abuse angle faculty banner couple first scissors hat promote shy length notaword",
+   "error": "Not in the word list: 12. “notaword”. Check the spelling against your paper."
+  },
+  {
+   "phrase": "angle abuse faculty banner couple first scissors hat promote shy length betray",
+   "error": "Those words are all in the list, but not in this order: two may be swapped or one replaced."
+  }
+ ],
+ "vaults": [
+  {
+   "format": 2,
+   "vault_id": "HJ1RUtMkMS6JadPdJgSJzA==",
+   "vault_key": "6l4tH7PIwwNjDM9h3/ZuvVF0XutjwNljVjMC9RSN14U=",
+   "member": "alex",
+   "wrapped": "AsyaSzMp03dvgNpvDSRNp/rDJKfs3NeFmN8e9M+N4dpvzWIzCprRFM3q5za1bTvKqlr10kzI9TzX65+ogGtx+jTqUytVfhmDeHTYVdWELXGXE9NU3HuKpsowL12C",
+   "blob": "U1NWNAEcnVFS0yQxLolp090mBInMAAAAB5Ft85DAHhy0QWpjeF21scQKhk76C4TtJAQikdL7DMN6fjb8fwtBsE1Y4D03e2CRcIi9KxvxRhYKozpOgewo3vn/dkNkxMosrwRn8WuYaqCQMTc1oHi48oQB4lIhjyHw14ykBzH2HJQ4Q1YdwURiHzuWZ+MOa+av1zscFBmZDlAXITfaUeLzI+od+NApspgJvN60kOZqc8gBAFgQkyq70tKqYMsIRaJamlsgzPmLGEFhJJRMXw==",
+   "key_generation": 7,
+   "data": {
+    "accounts": [
+     {
+      "id": "e1",
+      "site": "Bänk",
+      "username": "alex",
+      "password": "p€ss \"q\"",
+      "notes": "line1\nline2"
+     }
+    ],
+    "settings": {
+     "archive_purge_days": 30
+    }
+   },
+   "name": "Wörk ✓",
+   "sealed_name": "NwRsWg1qsJV1LLM145QkjqOdaIiCBpbJrHu/48aCEQ1TRTcRww=="
+  },
+  {
+   "format": 1,
+   "vault_id": "HJ1RUtMkMS6JadPdJgSJzA==",
+   "vault_key": "6l4tH7PIwwNjDM9h3/ZuvVF0XutjwNljVjMC9RSN14U=",
+   "member": "alex",
+   "wrapped": "ATomCRSoCVVi+QOXs/oBVpW79PtG0azXDE53sajiBq8BgpOQYRzh1tPFW3s0IvRKV7A63T2pBBbloN1Ihu6Oj9wDohJZSdBx9sv2mzS7cvnRTvWbFxjnj+jm2SMC",
+   "blob": "UE1WMwEcnVFS0yQxLolp090mBInMAAAAB2q2g6rHUOvHB8Jhfr57vmTxKvnrix/ngfqjb7nvIsJCtUUMJ4rD9b9Mr3SlRJY1DtWilOcIWZl70BNz/7VGntiLaDFktuXl1p2zXc9cGib6w4ECF0hmeFQg6ZglxlNQrMs1YaTdUWjNsKKGGrwEWiJpkFrSyE30wxtZbzcWO53jh+bnyKt3DytCo5usfF9t62oFz0vHztJ47/yXiGppsFhrWqA9pC1omUpcFnM1g1ReIlq9TA==",
+   "key_generation": 7,
+   "data": {
+    "accounts": [
+     {
+      "id": "e1",
+      "site": "Bänk",
+      "username": "alex",
+      "password": "p€ss \"q\"",
+      "notes": "line1\nline2"
+     }
+    ],
+    "settings": {
+     "archive_purge_days": 30
+    }
+   },
+   "name": "Wörk ✓",
+   "sealed_name": "gaCm+7cUP25qmY6eMswv3ir2AX7JKN4ZOtr+Meo8gRPkHe4+OQ=="
+  }
+ ],
+ "completed_keyset": {
+  "in": {
+   "x25519_private": "KrdRuFdKJ7zjm0rIIMYnPRHXZrgjFxi+zllL3tH4jO8=",
+   "personal_vault_key": "vakmDscqTRhDWpX1qBZKqb5gZhcuauaIslx5vV9MUwI="
+  },
+  "out": {
+   "x25519_private": "KrdRuFdKJ7zjm0rIIMYnPRHXZrgjFxi+zllL3tH4jO8=",
+   "personal_vault_key": "vakmDscqTRhDWpX1qBZKqb5gZhcuauaIslx5vV9MUwI=",
+   "ed25519_seed": "5EaxjgMqzHiOJ/HmODeGKMXn3HhJk8SjtKjA5f5it7U=",
+   "recovery_proof": "8O8Qq2L0Ycwr+i5JmDhv0gl//KoYIUMLumC9hAC88jc="
+  }
+ },
+ "json_dumps": [
+  {
+   "value": {
+    "accounts": [
+     {
+      "id": "e1",
+      "site": "Bänk",
+      "username": "alex",
+      "password": "p€ss \"q\"",
+      "notes": "line1\nline2"
+     }
+    ],
+    "settings": {
+     "archive_purge_days": 30
+    }
+   },
+   "plain": "{\"accounts\":[{\"id\":\"e1\",\"site\":\"B\\u00e4nk\",\"username\":\"alex\",\"password\":\"p\\u20acss \\\"q\\\"\",\"notes\":\"line1\\nline2\"}],\"settings\":{\"archive_purge_days\":30}}",
+   "sorted": "{\"accounts\":[{\"id\":\"e1\",\"notes\":\"line1\\nline2\",\"password\":\"p\\u20acss \\\"q\\\"\",\"site\":\"B\\u00e4nk\",\"username\":\"alex\"}],\"settings\":{\"archive_purge_days\":30}}"
+  },
+  {
+   "value": {
+    "b": 1,
+    "a": [
+     true,
+     false,
+     null
+    ],
+    "é": "✓ 🔑"
+   },
+   "plain": "{\"b\":1,\"a\":[true,false,null],\"\\u00e9\":\"\\u2713 \\ud83d\\udd11\"}",
+   "sorted": "{\"a\":[true,false,null],\"b\":1,\"\\u00e9\":\"\\u2713 \\ud83d\\udd11\"}"
+  },
+  {
+   "value": {
+    "zeta": "z",
+    "Alpha": "A",
+    "alpha": "a",
+    "ä": 1,
+    "_": 2
+   },
+   "plain": "{\"zeta\":\"z\",\"Alpha\":\"A\",\"alpha\":\"a\",\"\\u00e4\":1,\"_\":2}",
+   "sorted": "{\"Alpha\":\"A\",\"_\":2,\"alpha\":\"a\",\"zeta\":\"z\",\"\\u00e4\":1}"
+  },
+  {
+   "value": [
+    0.1,
+    1.5,
+    -2.25,
+    1e+16,
+    1000000000000000.0,
+    123456789.123,
+    1e-05,
+    0.0001,
+    5e-324,
+    1.7976931348623157e+308,
+    -0.0,
+    0.0,
+    3.0,
+    9007199254740992,
+    -9223372036854775808
+   ],
+   "plain": "[0.1,1.5,-2.25,1e+16,1000000000000000.0,123456789.123,1e-05,0.0001,5e-324,1.7976931348623157e+308,-0.0,0.0,3.0,9007199254740992,-9223372036854775808]",
+   "sorted": "[0.1,1.5,-2.25,1e+16,1000000000000000.0,123456789.123,1e-05,0.0001,5e-324,1.7976931348623157e+308,-0.0,0.0,3.0,9007199254740992,-9223372036854775808]"
+  },
+  {
+   "value": "ctl \u0000\u0001\u001f tab\t \"q\" \\ / end",
+   "plain": "\"ctl \\u0000\\u0001\\u001f\\u007f tab\\t \\\"q\\\" \\\\ / end\"",
+   "sorted": "\"ctl \\u0000\\u0001\\u001f\\u007f tab\\t \\\"q\\\" \\\\ / end\""
+  }
+ ]
+}

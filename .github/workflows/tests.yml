@@ -1,0 +1,45 @@
+name: tests
+
+# The Swift core against the PC client's CURRENT code: the test data is made
+# again from SecretSpace-Client-Windows main on every run, and what the Swift
+# port makes is opened by the PC's code. A format change on the PC that the
+# iPhone does not follow fails here. (Linux only: the core needs no Mac. The
+# app itself is built with xtool where the Apple ID is, never here.)
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    container: swift:6.4-noble
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: usermaneGermane/SecretSpace-Client-Windows
+          path: pc
+      - name: Python with the PC's cryptography
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends python3 python3-venv
+          python3 -m venv /tmp/py
+          grep -iE '^cryptography' pc/requirements.txt > /tmp/req.txt
+          /tmp/py/bin/pip install -q -r /tmp/req.txt
+      - name: Test data from the PC's code
+        run: /tmp/py/bin/python tools/make_vectors.py pc/sourceFiles
+      - uses: actions/cache@v4
+        with:
+          path: .build
+          key: swiftpm-${{ hashFiles('Package.resolved') }}
+      - name: Swift core
+        run: swift test
+      - name: The PC opens what Swift made
+        run: /tmp/py/bin/python tools/check_on_pc.py pc/sourceFiles
