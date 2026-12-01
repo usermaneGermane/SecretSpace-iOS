@@ -423,6 +423,26 @@ def main():
     add(gus, None, "Bike", "b1ke")
     sync_all(gus)
 
+    # nora: the app's model (AppModelLabTests) -- her phone signs in, syncs
+    # with questions, shares with bob, and bob shares with and removes her.
+    device("pc-nora")
+    made_nora = accounts.prepare_account("nora", "nora's pass")
+    nora = made_nora.save()
+    assert account_sync.connect(nora, url, cert, TOKEN) == "created"
+    add(nora, None, "Bank", "bank-0")
+    add(nora, None, "Mail", "mail-0")
+    sync_all(nora)
+    PCS["nora"] = nora
+
+    # jill: the app's master password change and recovery from the server
+    # (AppModelLabTests), apart from nora, whose password stays.
+    device("pc-jill")
+    made_jill = accounts.prepare_account("jill", "jill's pass")
+    jill = made_jill.save()
+    assert account_sync.connect(jill, url, cert, TOKEN) == "created"
+    add(jill, None, "Shed", "sh3d")
+    sync_all(jill)
+
     device("pc-alice")
     sync_all(alice)
     expected = {alice.vault_file(v).name: alice.vault_file(v).load() for v in alice.vault_ids()}
@@ -441,6 +461,9 @@ def main():
            "dave": {"username": "dave", "password": "dave's pass", "secret_key_text": made_dave.secret_key_text},
            "hank": {"username": "hank", "password": "hank's pass", "secret_key_text": made_hank.secret_key_text},
            "carol": {"username": "carol", "password": CAROL_PW, "secret_key_text": made_carol.secret_key_text},
+           "nora": {"username": "nora", "password": "nora's pass", "secret_key_text": made_nora.secret_key_text},
+           "jill": {"username": "jill", "password": "jill's pass", "secret_key_text": made_jill.secret_key_text,
+                    "phrase": made_jill.recovery_phrase},
            "sign_up_code": TOKEN, "control": start_control()}
     lab_file = os.path.join(LAB, "lab.json")
     with open(lab_file, "w", encoding="utf-8") as f:

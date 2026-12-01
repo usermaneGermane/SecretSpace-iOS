@@ -1,0 +1,715 @@
+import Foundation
+import Observation
+import SecretSpaceCore
+
+/// Where the app is (Android's Screen).
+public enum Screen: Equatable, Hashable {
+    case welcome
+    case signIn
+    case create
+    case createKit
+    case createWords
+    case createCheck
+    case unlock(username: String)
+    case vault
+    case entry(vaultId: String, entryId: String)
+    case edit(vaultId: String, entryId: String?)
+    case history(vaultId: String, entryId: String)
+    case archive(vaultId: String)
+    case settings
+    case vaults
+    case members(vaultId: String)
+    case activity(vaultId: String)
+    case newPhrase
+    case recover(username: String)
+    case recoverPassword
+    case recoverKit
+    case serverLog(vaultId: String)
+    case connect
+}
+
+/// A new account on its way: made in memory, not on the server or this phone yet. No `url`: phone only.
+public final class Creating {
+    public let url: String?
+    public let caFile: String
+    public var code: String
+    public let made: NewAccount
+
+    init(url: String?, caFile: String, code: String, made: NewAccount) {
+        self.url = url; self.caFile = caFile; self.code = code; self.made = made
+    }
+}
+
+/// A sync stopped on a vault with conflicts, waiting for the user's choices.
+public final class Question {
+    public let vaultName: String
+    public let result: Merge.Result
+    private let ready = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var answered = false
+    private var choices: [String: String]? = nil
+
+    init(_ vaultName: String, _ result: Merge.Result) {
+        self.vaultName = vaultName
+        self.result = result
+    }
+
+    /// The user's choice per conflict id (Merge.KEEP_*), or nil: leave the vault for the next Sync. Once only.
+    public func answer(_ choices: [String: String]?) {
+        lock.lock()
+        defer { lock.unlock() }
+        if answered { return }
+        answered = true
+        self.choices = choices
+        ready.signal()
+    }
+
+    /// On the sync's thread: wait for the answer.
+    func wait() -> [String: String]? {
+        ready.wait()
+        lock.lock()
+        defer { lock.unlock() }
+        return choices
+    }
+}
+
+/// The app's one state (Android's AppState): what is open, which screen
+/// shows, what is running. SwiftUI reads the observed properties; `version`
+/// changes whenever the open account's data does, so lists that read it are
+/// drawn again.
+///
+/// Called from the main thread. Work that takes time (Argon2, the server)
+/// runs through `services.worker.background`; whatever it changes here goes
+/// back through `services.worker.ui`.
+@Observable
+public final class AppModel {
+    /// `vaultId` for "All vaults".
+    public static let ALL = "*all*"
+    /// A new account or a recovery half made is dropped after this long away (seconds).
+    public static let DROP_NEW_ACCOUNT_SECONDS = 10 * 60.0
+    /// The largest file an import reads.
+    public static let MAX_IMPORT_BYTES = 20 * 1024 * 1024
+
+    @ObservationIgnored public let services: Services
+    /// The app's own folder: `home` (accounts) and `servers` (certificates) are in it.
+    @ObservationIgnored public let root: URL
+    @ObservationIgnored public let homeDir: URL
+    @ObservationIgnored public let store: AccountStore
+    @ObservationIgnored let cost: Argon2Cost
+    @ObservationIgnored public let settings: PhoneSettings
+    @ObservationIgnored public let biometrics: Biometrics
+    @ObservationIgnored public let clipboard: Clipboard
+    /// The delay after wrong master passwords (the PC's lockout).
+    @ObservationIgnored public let lockout: Lockout
+
+    public private(set) var open: OpenAccount? = nil
+    public var screen: Screen = .welcome
+    public var vaultId: String? = nil
+    public private(set) var busy: String? = nil
+    public var message: String? = nil
+    public private(set) var question: Question? = nil
+    public private(set) var creating: Creating? = nil
+    /// A recovery on its way: the keyset opened with the words, then the new keys made (not written yet).
+    public private(set) var recovering: Recovery.Opened? = nil
+    public private(set) var recovered: Recovery.Pending? = nil
+    /// A new phrase being shown, not saved yet.
+    public private(set) var newPhrase: Recovery.NewPhrase? = nil
+    public private(set) var version = 0
+    public private(set) var newerRelease: UpdateCheck.Release? = nil
+
+    /// When the app went to the background; it locks if it stays there too long.
+    @ObservationIgnored private var leftAt = 0.0
+    /// A picker, the camera or the Face ID prompt is in front: that is not leaving the app.
+    @ObservationIgnored public var away = false
+    /// True while the membership check after an unlock runs: no Sync press runs alongside.
+    @ObservationIgnored public private(set) var checking = false
+    /// Told of each question as it is asked (the screen shows `question` anyway; the tests answer here).
+    @ObservationIgnored public var questionAsked: ((Question) -> Void)? = nil
+
+    public init(root: URL, services: Services, secrets: SecretStore = PasswordSecretStore(), cost: Argon2Cost = .standard) {
+        self.root = root
+        self.services = services
+        self.cost = cost
+        homeDir = root.appendingPathComponent("home")
+        try? FileManager.default.createDirectory(at: homeDir, withIntermediateDirectories: true)
+        store = AccountStore(homeDir, secrets: secrets)
+        let clock = services.clock
+        lockout = Lockout(homeDir.appendingPathComponent("unlock_failures.json"), clock: { Int64(clock.now) })
+        settings = PhoneSettings(services.settings)
+        biometrics = Biometrics(services.keyVault, services.settings)
+        clipboard = Clipboard(services.pasteboard, services.clock)
+        home()
+        if settings.checkUpdates { checkForUpdate(quiet: true) }
+    }
+
+    /// The first screen: an account's unlock, or the welcome when this phone has none.
+    public func home() {
+        let accounts = store.listAccounts()
+        screen = accounts.isEmpty ? .welcome : .unlock(username: accounts[0])
+    }
+
+    public func changed() { version += 1 }
+
+    public func say(_ text: String) { message = text }
+
+    func ui(_ job: () -> Void) { services.worker.ui(job) }
+
+    /// Run `work` off the main thread with a line saying what is happening; errors become the message.
+    public func run(_ what: String, _ work: @escaping () throws -> Void) {
+        if busy != nil { return }
+        busy = what
+        services.worker.background {
+            var failure: String? = nil
+            do { try work() } catch { failure = errorText(error) }
+            self.ui {
+                if let failure { self.message = failure }
+                self.busy = nil
+                self.changed()
+            }
+        }
+    }
+
+    static func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+    static func blank(_ s: String?) -> Bool { s.map { trim($0).isEmpty } ?? true }
+
+    // ------------------------------------------------------------------ getting in
+    public func signIn(url: String, certificate: URL?, username: String, password: String, kit: String,
+                       onNeedsKit: @escaping () -> Void = {}) {
+        run("Signing in…") {
+            let ca = try certificate.map { try self.keepCertificate($0, url) } ?? ""
+            do {
+                let signed = try AccountSync.signIn(self.store, Self.trim(url), ca, Self.trim(username), password,
+                                                    Self.blank(kit) ? nil : kit)
+                try self.opened(OpenAccount(signed.account), password)
+            } catch let e as SecretKeyNeeded {
+                self.ui { onNeedsKit() }
+                throw e
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ a new account
+    /// Step 1: the server answers (if there is one) and the keys are made;
+    /// nothing is written yet. A nil `url` is an account on this phone only.
+    public func startCreate(url: String?, certificate: URL?, code: String, username: String, password: String) {
+        run("Making the account's keys…") {
+            let address = url.map(Self.trim)
+            var ca = ""
+            if let address { ca = try certificate.map { try self.keepCertificate($0, address) } ?? "" }
+            if let address { try AccountServer(address, caFile: ca).checkApi() }   // a wrong address or certificate shows now
+            let made = try NewAccount.prepare(self.store, Self.trim(username), password, passes: self.cost.passes,
+                                              memoryKib: self.cost.memoryKib, lanes: self.cost.lanes)
+            self.ui {
+                self.creating = Creating(url: address, caFile: ca, code: code, made: made)
+                self.screen = .createKit
+            }
+        }
+    }
+
+    /// The Emergency Kit of the account being made, as a file's name and text.
+    public func newKit() -> (name: String, text: String)? {
+        guard let c = creating else { return nil }
+        return ("SecretSpace Emergency Kit - \(c.made.username).txt", c.made.emergencyKitText(c.url))
+    }
+
+    public func saveKit(_ url: URL) {
+        guard let c = creating else { return }
+        run("Saving the Emergency Kit…") {
+            try self.services.files.write(url, Data(c.made.emergencyKitText(c.url).utf8))
+            self.ui { self.say("Emergency Kit saved — print it or keep it offline") }
+        }
+    }
+
+    /// The last step: on the server, then on this phone, then open, with a first Sync. Or this phone only.
+    public func finishCreate(code: String) {
+        guard let c = creating else { return }
+        c.code = code
+        guard let url = c.url else {
+            return run("Creating the account…") {
+                let account = try c.made.createHere(self.store)
+                self.ui { self.creating = nil }
+                try self.opened(OpenAccount(account), nil)
+                self.ui {
+                    self.say("Account “\(account.username)” created on this phone. To keep a copy on your server, " +
+                             "see Settings → Sync server.")
+                }
+            }
+        }
+        run("Creating the account…") {
+            let account = try c.made.createOn(self.store, url, c.caFile, code)
+            self.ui { self.creating = nil }
+            let open = OpenAccount(account)
+            try self.opened(open, nil)
+            do {
+                try open.sync { _, _ in nil }
+                self.ui { self.say("Account “\(account.username)” created and on the server") }
+            } catch {
+                self.ui { self.say("Account “\(account.username)” created. Sync did not run yet: \(errorText(error))") }
+            }
+        }
+    }
+
+    public func cancelCreate() {
+        creating = nil
+        home()
+    }
+
+    /// The server's certificate, copied into the app's own files (the account keeps its path).
+    func keepCertificate(_ picked: URL, _ url: String) throws -> String {
+        let folder = root.appendingPathComponent("servers")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var host = Substring(url)
+        if let r = host.range(of: "://") { host = host[r.upperBound...] }
+        if let slash = host.firstIndex(of: "/") { host = host[..<slash] }
+        let name = String(host.unicodeScalars.map { c -> Character in
+            let ok = ("A"..."Z").contains(c) || ("a"..."z").contains(c) || ("0"..."9").contains(c) || c == "." || c == "-"
+            return ok ? Character(c) : "_"
+        })
+        let target = folder.appendingPathComponent("\(name).crt")
+        let read: (name: String, data: Data)
+        do { read = try services.files.read(picked, limit: 1_000_000) } catch {
+            throw AppError("That certificate file cannot be read.")
+        }
+        try read.data.write(to: target, options: .atomic)
+        return target.path
+    }
+
+    public func unlock(username: String, password: String, kit: String?, onNeedsKit: @escaping () -> Void = {}) {
+        run("Unlocking…") {
+            let wait = self.lockout.remaining(username)
+            if wait > 0 { throw AppError("Too many wrong tries. Wait \(wait) seconds, then try again.") }
+            do {
+                let account = try self.store.unlock(username, password, secretKeyText: kit)
+                try self.lockout.reset(username)
+                try self.opened(OpenAccount(account), password)
+            } catch let e as SecretKeyNeeded {
+                self.ui { onNeedsKit() }
+                throw e
+            } catch let e as CryptoError {
+                let now = try self.lockout.recordFailure(username)
+                throw AppError((e.message.isEmpty ? "Wrong master password or Secret Key." : e.message) +
+                               (now > 0 ? " Wait \(now) seconds before the next try." : ""))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the master password and the phrase
+    /// Settings -> Change master password: the server first, then this phone; Face ID keeps working.
+    public func changePassword(current: String, new: String, done: @escaping () -> Void = {}) {
+        guard let account = open?.account else { return }
+        run("Changing the master password…") {
+            if !account.checkPassword(current) { throw AppError("That is not the current master password.") }
+            try AccountSync.changePassword(account, new)
+            self.biometrics.remember(account.username, new)
+            self.ui {
+                done()
+                self.say(account.server != nil ? "Master password changed, here and on the server. Your other " +
+                         "devices sign in again with the new one." : "Master password changed")
+            }
+        }
+    }
+
+    public func startNewPhrase() {
+        guard let account = open?.account else { return }
+        newPhrase = Recovery.NewPhrase(account)
+        screen = .newPhrase
+    }
+
+    public func saveNewPhrase() {
+        guard let fresh = newPhrase else { return }
+        run("Saving the new phrase…") {
+            try fresh.save()
+            self.ui {
+                self.newPhrase = nil
+                self.screen = .settings
+                self.say("New recovery phrase saved. The old one opens nothing any more.")
+            }
+        }
+    }
+
+    public func dropNewPhrase() {
+        newPhrase = nil
+        screen = .settings
+    }
+
+    /// Forgot your master password? Step 1: the words open the account's keys (from the server if not here).
+    public func startRecovery(username: String, phrase: String, url: String, certificate: URL?) {
+        run("Checking the words…") {
+            let typed = Self.trim(url)
+            let address = typed.count > 8 ? typed : ""
+            let ca = address.isEmpty ? "" : (try certificate.map { try self.keepCertificate($0, address) } ?? "")
+            let opened = try Recovery.openWithPhrase(self.store, username, phrase, url: address, caFile: ca)
+            self.ui {
+                self.recovering = opened
+                self.screen = .recoverPassword
+            }
+        }
+    }
+
+    /// Step 2: the new keys under the new password, a new phrase and kit; nothing written yet.
+    public func prepareRecovery(password: String) {
+        guard let opened = recovering else { return }
+        run("Making the new keys…") {
+            let pending = try Recovery.prepare(opened, password, passes: self.cost.passes, memoryKib: self.cost.memoryKib,
+                                               lanes: self.cost.lanes)
+            self.ui {
+                self.recovered = pending
+                self.screen = .recoverKit
+            }
+        }
+    }
+
+    /// Step 3: written (the server first), and the account opens.
+    public func finishRecovery() {
+        guard let pending = recovered else { return }
+        run("Recovering the account…") {
+            let account = try pending.save(self.store)
+            try self.lockout.reset(account.username)
+            self.ui {
+                self.recovering = nil
+                self.recovered = nil
+            }
+            try self.opened(OpenAccount(account), pending.password)
+            self.ui {
+                self.say("Account recovered. Use the new master password from now on" + (account.server != nil
+                    ? "; your other devices sign in again with it and the new Emergency Kit." : "."))
+            }
+        }
+    }
+
+    public func cancelRecovery() {
+        recovering = nil
+        recovered = nil
+        home()
+    }
+
+    /// The new Emergency Kit of a recovery, as a file's name and text.
+    public func recoveryKit() -> (name: String, text: String)? {
+        guard let p = recovered else { return nil }
+        return ("SecretSpace Emergency Kit - \(p.username).txt",
+                kitText(p.username, p.secretKeyText, p.opened.server?.text("url")))
+    }
+
+    /// The open account's Emergency Kit (Settings → Save kit), as a file's name and text.
+    public func accountKit() -> (name: String, text: String)? {
+        guard let account = open?.account else { return nil }
+        return ("SecretSpace Emergency Kit - \(account.username).txt",
+                kitText(account.username, account.secretKeyText, account.server?.text("url")))
+    }
+
+    /// Write `text` to a file the user picked (an Emergency Kit).
+    public func saveText(_ url: URL, _ text: String, done: String) {
+        run("Saving…") {
+            try self.services.files.write(url, Data(text.utf8))
+            self.ui { self.say(done) }
+        }
+    }
+
+    // ------------------------------------------------------------------ Face ID
+    /// Face ID gave the password back; a wrong one (changed on another device) is forgotten.
+    public func unlockWithSavedPassword(username: String, password: String) {
+        run("Unlocking…") {
+            let account: Account
+            do {
+                account = try self.store.unlock(username, password)
+            } catch {
+                self.biometrics.forget(username)
+                throw AppError("The master password was changed. Enter the new one.")
+            }
+            try self.opened(OpenAccount(account), password)
+        }
+    }
+
+    /// The unlock screen's "Unlock with Face ID": the prompt, then the unlock.
+    public func unlockWithBiometrics(username: String) {
+        away = true
+        biometrics.unlock(username, done: { password in
+            self.ui {
+                self.away = false
+                self.unlockWithSavedPassword(username: username, password: password)
+            }
+        }, failed: { why in
+            self.ui {
+                self.away = false
+                if let why { self.say(why) }
+            }
+        })
+    }
+
+    /// Settings → Security: turn Face ID on, the master password just typed; `done(on)`.
+    public func turnOnBiometrics(password: String, done: @escaping (Bool) -> Void = { _ in }) {
+        guard let account = open?.account else { return }
+        if !account.checkPassword(password) { return say("That is not the master password.") }
+        away = true
+        biometrics.turnOn(account.username, password, done: {
+            self.ui {
+                self.away = false
+                self.say("Unlock with \(self.biometrics.kind) is on")
+                done(true)
+            }
+        }, failed: { error in
+            self.ui {
+                self.away = false
+                if let error { self.say(error) }
+                done(false)
+            }
+        })
+    }
+
+    public func turnOffBiometrics() {
+        guard let account = open?.account else { return }
+        biometrics.turnOff(account.username)
+    }
+
+    /// After an unlock: open the account, show it, and sync or check membership. On the worker thread.
+    func opened(_ account: OpenAccount, _ password: String?) throws {
+        if let password { biometrics.remember(account.account.username, password) }
+        let bad = account.load()
+        try account.autoPurge()
+        try account.finishMoves()
+        ui {
+            self.open = account
+            self.vaultId = account.account.personalId
+            self.screen = .vault
+            if !bad.isEmpty { self.say("Could not read: " + bad.joined(separator: ", ")) }
+            let newer = account.vaults().filter { !$0.newerAppText.isEmpty }
+            if let first = newer.first { self.say("Read only here: “\(first.name)” — update to \(first.newerAppText)") }
+        }
+        if AccountSync.syncOnUnlock(account.account) {
+            // As on the PC: by itself after the unlock; questions wait until Sync is pressed.
+            ui { self.busy = "Syncing…" }
+            do {
+                let report = try account.sync { _, _ in nil }
+                ui {
+                    let waiting = report.leftForLater
+                    let listed = self.vaultListLines(report)
+                    if !waiting.isEmpty {
+                        self.say("Synced. Changes on both sides wait in " + waiting.joined(separator: ", ") +
+                                 ": press Sync to decide.")
+                    } else if !listed.isEmpty {
+                        self.say(listed.joined(separator: "\n"))
+                    }
+                }
+            } catch {
+                ui { self.say("Sync did not run: \(errorText(error))") }
+            }
+        } else if account.account.server != nil {
+            // Always, setting or not (owner, 2026-11-30): a vault this account was removed from goes now.
+            checkMembership(account)
+        }
+    }
+
+    /// Right after every unlock (OpenAccount.checkMembership), quietly: a
+    /// vault this account was removed from goes from this phone at once, not
+    /// at the next Sync. Only a removal is said; a server that cannot be
+    /// reached leaves everything as it was, and says nothing.
+    func checkMembership(_ account: OpenAccount) {
+        var start = false
+        ui {
+            if !self.checking {
+                self.checking = true
+                start = true
+            }
+        }
+        if !start { return }
+        services.worker.background {
+            do {
+                let removed = try account.checkMembership()
+                self.ui {
+                    if self.open !== account || removed.isEmpty { return }       // locked meanwhile: nothing to show
+                    // the vault on screen may be one that was just removed
+                    if self.vaultId != Self.ALL && !account.account.vaultIds().contains(self.vaultId ?? "") {
+                        self.vaultId = account.account.personalId
+                    }
+                    self.say("No longer shared with you, so removed from this device: " + removed.joined(separator: ", "))
+                    self.changed()
+                }
+            } catch {
+                // unreachable, or the login refused: the vaults stay until the server answers
+            }
+            self.ui { self.checking = false }
+        }
+    }
+
+    public func lock() {
+        question?.answer(nil)
+        question = nil
+        newPhrase = nil
+        let name = open?.account.username
+        open = nil
+        vaultId = nil
+        if let name { screen = .unlock(username: name) } else { home() }
+        clipboard.clearNow()
+    }
+
+    /// The app left the screen (scenePhase: background).
+    public func wentAway() {
+        if !away { leftAt = services.clock.now }
+    }
+
+    /// The app is in front again (scenePhase: active).
+    public func cameBack() {
+        let gone = leftAt == 0 ? 0 : services.clock.now - leftAt
+        if !away && open != nil && leftAt != 0 && gone >= Double(settings.lockMinutes) * 60 { lock() }
+        // A new account half made keeps longer (the words are being written down), but not for ever.
+        if !away && creating != nil && gone > Self.DROP_NEW_ACCOUNT_SECONDS { cancelCreate() }
+        if !away && (recovering != nil || recovered != nil) && gone > Self.DROP_NEW_ACCOUNT_SECONDS { cancelRecovery() }
+        if !away && newPhrase != nil && open == nil { newPhrase = nil }
+        leftAt = 0
+        // Back in front: whatever picker or prompt was open is closed now, so the next leaving counts.
+        away = false
+        clipboard.expireIfDue()
+        changed()               // what other apps changed meanwhile is shown again
+    }
+
+    // ------------------------------------------------------------------ changing
+    /// A change to the open account, on a worker thread; the lists are drawn
+    /// again after. `work` runs off the main thread: what it changes in the
+    /// model goes through `ui`.
+    public func change(_ what: String = "Saving…", _ work: @escaping (OpenAccount) throws -> Void) {
+        guard let account = open else { return }
+        run(what) { try work(account) }
+    }
+
+    public func sync() {
+        guard let account = open else { return }
+        if account.account.server == nil { return say("This account is not on a server.") }
+        if checking { return say("A sync is already running") }
+        run("Syncing…") {
+            let text = try self.syncNow(account)
+            self.ui { self.say(text) }
+        }
+    }
+
+    /// One Sync of every vault; what it did, in lines. Conflicts are asked in `question`. On the worker thread.
+    func syncNow(_ account: OpenAccount) throws -> String {
+        let report = try account.sync { name, result in
+            let asked = Question(name, result)
+            self.ui {
+                self.question = asked
+                self.questionAsked?(asked)
+            }
+            let answer = asked.wait()
+            self.ui { if self.question === asked { self.question = nil } }
+            return answer
+        }
+        var lines: [String] = []
+        ui { lines = self.vaultListLines(report) }
+        lines += report.changes + report.leftForLater.map { "\($0): left for the next Sync" } +
+            report.tooNew.map { "\($0): changed by a newer SecretSpace, nothing changed" } +
+            report.readOnly.map { "\($0): read only, nothing sent" }
+        return lines.isEmpty ? "Up to date" : lines.joined(separator: "\n")
+    }
+
+    /// What happened to the list of vaults (the PC's sync summary). On the main thread.
+    func vaultListLines(_ report: OpenAccount.SyncReport) -> [String] {
+        guard let v = report.vaultList else { return [] }
+        // the vault on screen may be one that was just removed
+        if vaultId != Self.ALL && !(open?.account.vaultIds().contains(vaultId ?? "") ?? false) {
+            vaultId = open?.account.personalId
+        }
+        return v.added.map { "New from the server: \($0)" } +
+            v.removed.map { "\($0): no longer shared with you, so removed from this phone" } +
+            v.gone.map { "\($0): deleted on another device, kept on this phone only (see Vaults)" }
+    }
+
+    public func answer(_ choices: [String: String]?) { question?.answer(choices) }
+
+    // ------------------------------------------------------------------ the sync server
+    /// Put the open account (on this phone only so far) on a server: made
+    /// there with the sign-up code, or joined if it is there already; then a
+    /// first Sync puts the vaults there. With a server already: a new address
+    /// or certificate.
+    public func connect(url: String, certificate: URL?, code: String) {
+        guard let account = open else { return }
+        run("Connecting to the server…") {
+            let address = Self.trim(url)
+            let kept = account.account.server?.text("ca_file") ?? ""
+            let ca = try certificate.map { try self.keepCertificate($0, address) } ?? kept
+            let editing = account.account.server != nil
+            let outcome = try AccountSync.connect(account.account, address, ca, code)
+            self.ui {
+                self.screen = .vault
+                self.busy = "Syncing…"
+            }
+            let first = outcome == "created" ? "Account created on the server"
+                : editing ? "Sync settings changed" : "Connected to the server"
+            do {
+                let text = try self.syncNow(account)
+                self.ui { self.say(first + ". " + text) }
+            } catch {
+                self.ui { self.say("\(first). Sync did not run yet: \(errorText(error))") }
+            }
+        }
+    }
+
+    /// The Connect screen's button: nothing to do when nothing changed.
+    public func saveConnection(url: String, certificate: URL?, code: String) {
+        if let editing = open?.account.server, Self.trimSlashes(Self.trim(url)) == (editing.text("url") ?? ""),
+           certificate == nil, Self.blank(code) {
+            screen = .settings
+            say("Nothing changed")
+        } else {
+            connect(url: url, certificate: certificate, code: code)
+        }
+    }
+
+    static func trimSlashes(_ s: String) -> String {
+        var t = Substring(s)
+        while t.hasSuffix("/") { t = t.dropLast() }
+        return String(t)
+    }
+
+    /// This phone stops syncing the account; the server keeps its copy (the PC's forget_server).
+    public func disconnect() {
+        guard let account = open else { return }
+        run("Saving…") {
+            try account.account.setServer(nil)
+            self.ui { self.say("This phone no longer syncs the account. The server's copy is kept.") }
+        }
+    }
+
+    // ------------------------------------------------------------------ updates (the PC's update_check)
+    /// Ask GitHub now; `quiet` (the check at start) says nothing when there is nothing new or no answer.
+    public func checkForUpdate(quiet: Bool = false) {
+        services.worker.background {
+            do {
+                let found = try self.services.releases.latest()
+                self.ui {
+                    if let found, UpdateCheck.isNewer(found.version) {
+                        self.newerRelease = found
+                        self.say("SecretSpace \(found.version) is available (you have \(AppVersion.VERSION)): " +
+                                 "Settings → Updates")
+                    } else if !quiet {
+                        self.say("SecretSpace \(AppVersion.VERSION) is the newest version")
+                    }
+                }
+            } catch {
+                if !quiet { self.ui { self.say("Could not check for a new version: \(errorText(error))") } }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the account
+    /// Settings → Remove this account from this phone, the master password typed. True when it went.
+    @discardableResult
+    public func removeAccount(password: String) -> Bool {
+        guard let account = open?.account else { return false }
+        if !account.checkPassword(password) {
+            say("That is not the master password.")
+            return false
+        }
+        let name = account.username
+        biometrics.turnOff(name)
+        lock()
+        do { try store.deleteAccount(name) } catch { say(errorText(error)) }
+        home()
+        return true
+    }
+
+    /// Only http and https reach the browser (weblink.open_in_browser); a shared vault can be written by others.
+    public func openLink(_ address: String) {
+        guard let link = Weblink.openable(address) else { return }
+        services.links.open(link)
+    }
+}
