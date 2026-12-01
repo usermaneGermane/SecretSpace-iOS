@@ -1,0 +1,287 @@
+import Foundation
+import SecretSpaceCore
+
+// The logic of the remaining screens (Android's More.kt, Password.kt,
+// Transfer.kt, Create.kt, Start.kt and the AutoFill picker): settings, the
+// conflict dialog, import and export, a new account's and a recovery's
+// steps, so the SwiftUI views only draw.
+
+extension AppModel {
+    // ------------------------------------------------------------------ settings
+    public static let PURGE_CHOICES = [0, 30, 90, 180, 365]
+
+    public static func purgeLabel(_ days: Int) -> String {
+        days == 0 ? "Keep archived entries until I delete them" : "Delete them after \(days) days"
+    }
+
+    /// The vault whose archive Settings sets: the one on the list.
+    public var settingsVaultId: String? {
+        guard let account = open?.account else { return nil }
+        let id = vaultId ?? account.personalId
+        return id == Self.ALL ? account.personalId : id
+    }
+
+    public func setPurgeDays(_ vaultId: String, _ days: Int) { change { try $0.setPurgeDays(vaultId, days) } }
+
+    public var syncOnUnlock: Bool { open.map { AccountSync.syncOnUnlock($0.account) } ?? false }
+
+    public func setSyncOnUnlock(_ on: Bool) {
+        guard let account = open?.account else { return }
+        do { try AccountSync.setSyncOnUnlock(account, on) } catch { say(errorText(error)) }
+        changed()
+    }
+
+    /// "Synced with your server" or "On this phone only".
+    public var whereText: String { open?.account.server != nil ? "Synced with your server" : "On this phone only" }
+
+    public var serverNote: String {
+        "Changes go both ways each time you sync." + (open?.account.serverVersion.map { "\nSecretSpace Server \($0)" } ?? "")
+    }
+
+    public func removeAccountText() -> String {
+        open?.account.server == nil ? "This account is on this phone only: removing it deletes all its passwords for good."
+            : "The account stays on the server and your other devices. Changes not yet synced are lost."
+    }
+
+    /// The Face ID switch's line: why it cannot be used, or what it does.
+    public var biometricsNote: String {
+        if let why = biometrics.whyNot() { return why }
+        let kind = biometrics.kind
+        return (biometrics.passcodeAllowed ? "Your \(kind) or the phone's passcode opens this account again after a lock " +
+                "— so can anyone who knows the phone's passcode." : "Your \(kind) opens this account again after a lock.") +
+            " The master password is still needed each time SecretSpace starts."
+    }
+
+    public var biometricsOn: Bool { open.map { biometrics.isOn($0.account.username) } ?? false }
+
+    // ------------------------------------------------------------------ the master password
+    /// What is wrong with a new master password, as the dialog says it; nil when nothing.
+    public static func passwordProblem(current: String, new: String, again: String) -> String? {
+        if new.isEmpty { return nil }
+        if !again.isEmpty && again != new { return "The two new passwords are not the same." }
+        if new == current { return "That is the current one." }
+        return nil
+    }
+
+    public static func canChangePassword(current: String, new: String, again: String) -> Bool {
+        !current.isEmpty && !new.isEmpty && again == new && passwordProblem(current: current, new: new, again: again) == nil
+    }
+
+    public var passwordNote: String {
+        open?.account.server != nil ? "A new one is changed on the server first; your other devices then sign in again with it."
+            : "The vaults stay as they are: only the lock on the account's keys changes."
+    }
+
+    // ------------------------------------------------------------------ a sync's question
+    /// What a conflict is, in words.
+    public static func conflictKind(_ c: Merge.Conflict) -> String {
+        switch c.kind {
+        case "archive": return "Archived on one side, changed on the other."
+        case "purge": return "Deleted on one side, changed on the other."
+        case "missing": return "Here, but not on the server (an older or other copy there)."
+        default: return "Changed here and on another device."
+        }
+    }
+
+    /// "Differs in: name, password", or nil.
+    public static func conflictDiffers(_ c: Merge.Conflict) -> String? {
+        guard let local = c.local, let remote = c.remote else { return nil }
+        let differ = Entries.changedFields(local, remote)
+        if differ.isEmpty { return nil }
+        return "Differs in: " + differ.map { $0 == "site" ? "name" : $0 == "totp" ? "2FA" : $0 == "url" ? "web address" : $0 }
+            .joined(separator: ", ")
+    }
+
+    /// One side of a conflict: "Here: dana · changed … · by …".
+    public static func conflictSide(_ label: String, _ entry: Obj?) -> String {
+        guard let entry else { return "\(label): deleted" }
+        var parts: [String] = []
+        let user = Py.text(entry, "username"), at = Py.text(entry, "updated_at"), by = Py.text(entry, "updated_by")
+        if !user.isEmpty { parts.append(user) }
+        if !at.isEmpty { parts.append("changed \(Times.long(at))") }
+        if !by.isEmpty { parts.append("by \(by)") }
+        if !Py.text(entry, "archived_at").isEmpty { parts.append("archived") }
+        return "\(label): " + parts.joined(separator: " · ")
+    }
+
+    public static let CONFLICT_CHOICES = [(Merge.KEEP_LOCAL, "Keep this phone's"), (Merge.KEEP_REMOTE, "Keep the server's"),
+                                          (Merge.KEEP_BOTH, "Keep both")]
+
+    public static func questionTitle(_ q: Question) -> String { "“\(q.vaultName)”: \(q.result.conflicts.count) to decide" }
+
+    /// Done: every conflict not chosen keeps both.
+    public func answerQuestion(_ chosen: [String: String]) {
+        guard let q = question else { return }
+        answer(Dictionary(q.result.conflicts.map { ($0.id, chosen[$0.id] ?? Merge.KEEP_BOTH) }, uniquingKeysWith: { a, _ in a }))
+    }
+
+    // ------------------------------------------------------------------ import and export
+    /// An import read and planned, waiting for the user's yes.
+    public struct ImportAsk {
+        public let fileName: String
+        public let vaultId: String
+        public let vaultName: String
+        public let plan: OpenAccount.ImportPlan
+
+        /// The question, as on the PC.
+        public var message: String {
+            var s = "Found \(plan.rows.count) new account(s) in “\(fileName)”."
+            if plan.duplicates > 0 { s += "\n\(plan.duplicates) duplicate(s) will be skipped." }
+            if !plan.carried.isEmpty { s += "\n\nAlso importing: " + plan.carried.joined(separator: ", ") + "." }
+            if !plan.dropped.isEmpty {
+                s += "\n\nThis file also contains " + plan.dropped.joined(separator: ", ") + ", which SecretSpace cannot " +
+                    "store. Keep the original file until you have checked you still have them."
+            }
+            return s + "\n\nAdd them to “\(vaultName)”?"
+        }
+    }
+
+    /// Import into a vault (the PC's Import → CSV or JSON): read the file
+    /// picked, see what is new; `ask` gets the plan when there is something to add.
+    public func readImport(_ url: URL, vaultId: String, vaultName: String, _ ask: @escaping (ImportAsk) -> Void) {
+        run("Reading the file…") {
+            guard let open = self.open else { return }
+            let name: String, parsed: Importers.Result
+            do {
+                let read = try self.services.files.read(url, limit: Self.MAX_IMPORT_BYTES)
+                if read.data.count > Self.MAX_IMPORT_BYTES { throw AppError("That file is too large for an export of passwords.") }
+                name = read.name.isEmpty ? "import.csv" : read.name
+                parsed = try Importers.parse(name, String(decoding: read.data, as: UTF8.self))
+            } catch {
+                throw AppError("Could not read the file: \(errorText(error))")
+            }
+            let plan = open.planImport(vaultId, parsed)
+            self.ui {
+                if !parsed.rows.contains(where: { !$0.site.isEmpty || !$0.username.isEmpty || !$0.password.isEmpty }) {
+                    self.say("No accounts found in that file")
+                } else if plan.rows.isEmpty {
+                    self.say("Those entries are already in “\(vaultName)”")
+                } else {
+                    ask(ImportAsk(fileName: name, vaultId: vaultId, vaultName: vaultName, plan: plan))
+                }
+            }
+        }
+    }
+
+    public func importPlanned(_ ask: ImportAsk) {
+        change("Importing…") { o in
+            let added = try o.importRows(ask.vaultId, ask.plan.rows)
+            self.ui { self.say("Imported \(added) account(s)") }
+        }
+    }
+
+    public static func exportWarning(_ vaultName: String) -> String {
+        "This writes every password of “\(vaultName)” to a file in plain text, with no protection at all. Anyone who " +
+            "opens that file — or recovers it from the phone later — can read all of them.\n\nOnly do this to move into " +
+            "another password manager, and delete the file as soon as you are done."
+    }
+
+    public static let EXPORT_NOTE = "CSV: for another password manager or a browser; archived entries are left out. " +
+        "JSON: everything, the archive included."
+
+    /// Export a vault in plain text (the PC's Export unencrypted): the file's name, its text and how many accounts.
+    /// CSV leaves the archive out (for another password manager), JSON keeps it.
+    public func exportFile(_ vaultId: String, json: Bool) throws -> (name: String, text: String, count: Int) {
+        guard let open, let data = open.data[vaultId] else { throw AppError("That vault is not open.") }
+        let (text, count) = json ? try Importers.exportJson(data) : try Importers.exportCsv(data)
+        return ("\(open.account.username)-passwords.\(json ? "json" : "csv")", text, count)
+    }
+
+    /// After the file was written (the share sheet or the document picker).
+    public func exported(_ count: Int) {
+        say("Exported \(count) account(s) in plain text. Delete the file once you are done with it.")
+    }
+
+    /// Export to a file the user picked, written here.
+    public func export(_ vaultId: String, json: Bool, to url: URL) {
+        run("Exporting…") {
+            let file = try self.exportFile(vaultId, json: json)
+            try self.services.files.write(url, Data(file.text.utf8))
+            self.ui { self.exported(file.count) }
+        }
+    }
+
+    // ------------------------------------------------------------------ getting in
+    /// The unlock card's line under its title.
+    public func unlockSubtitle(_ chosen: String) -> String {
+        store.listAccounts().count > 1 ? "Pick your account and enter its master password."
+            : "Enter the master password of “\(chosen)”."
+    }
+
+    public static func canSignIn(url: String, username: String, password: String) -> Bool {
+        url.count > 8 && !trim(username).isEmpty && !password.isEmpty
+    }
+
+    // ------------------------------------------------------------------ a new account
+    public static func canStartCreate(onServer: Bool, url: String, username: String, password: String, again: String) -> Bool {
+        (!onServer || url.count > 8) && !trim(username).isEmpty && !password.isEmpty && password == again
+    }
+
+    public static func againNote(_ password: String, _ again: String) -> (String, Bool) {
+        if !again.isEmpty && again != password { return ("The two passwords differ.", true) }
+        return ("Nobody can reset it for you: keep it in your head, or written down somewhere safe.", false)
+    }
+
+    /// Step 2's Next: the kit must have been saved (the box ticked). Nil when it may go on, else the error.
+    public func kitSaved(_ saved: Bool) -> String? {
+        if saved {
+            screen = .createWords
+            return nil
+        }
+        return "Save or print the kit, then tick the box."
+    }
+
+    public static let CHECK_WORDS = NewAccount.CHECK_WORDS
+
+    public static func checkWordsHeading() -> String {
+        let w = NewAccount.CHECK_WORDS
+        return "Type words \(w.dropLast().map(String.init).joined(separator: ", ")) and \(w.last!) from your paper copy."
+    }
+
+    /// Step 4's button: the typed words checked, then the account made. Nil, or the error to show.
+    public func createChecked(_ typed: [Int: String], code: String) -> String? {
+        guard let creating else { return nil }
+        let wrong = creating.made.phraseMismatches(typed)
+        if !wrong.isEmpty {
+            return "Word " + wrong.map(String.init).joined(separator: ", ") + (wrong.count == 1 ? " does" : " do") +
+                " not match. Look at your paper copy again."
+        }
+        finishCreate(code: code)
+        return nil
+    }
+
+    // ------------------------------------------------------------------ recovery
+    public func recoverHere(_ username: String) -> Bool {
+        !Self.trim(username).isEmpty && store.accountExists(Self.trim(username))
+    }
+
+    public func recoverPasswordNote() -> String {
+        guard let opened = recovering else { return "" }
+        return "Choose a new master password for “\(opened.username)”." +
+            (opened.server != nil ? " The server is changed first; your other devices then sign in again with it." : "")
+    }
+
+    public var newPhraseNote: String {
+        "Write these 12 words on paper, in order. When you save them, the old words stop working" +
+            (newPhrase?.account.server != nil ? ", here and on the server." : ".")
+    }
+
+    // ------------------------------------------------------------------ AutoFill
+    /// What AutoFill offers for a site or an app: the entries made for it
+    /// first; with a query, every entry that matches. (vault name, entry).
+    public func autofillEntries(webDomain: String?, appId: String, query: String) -> [(String, Obj)] {
+        guard let open else { return [] }
+        let all = open.vaults().flatMap { v in open.entries(v.id).map { (v.name, $0) } }
+        let q = Self.trim(query).lowercased()
+        if q.isEmpty { return all.filter { Matching.matches($0.1, webDomain: webDomain, appId: appId) } }
+        return all.filter { (_, e) in ["site", "username", "url"].contains { Py.text(e, $0).lowercased().contains(q) } }
+    }
+
+    public static func autofillEmpty(query: String, webDomain: String?) -> String {
+        trim(query).isEmpty ? "Nothing saved for this \(webDomain != nil ? "site" : "app") yet: search for the entry."
+            : "No entry matches."
+    }
+
+    /// More than one vault: each AutoFill row names its vault.
+    public var autofillNamesVaults: Bool { Set(open?.vaults().map { $0.name } ?? []).count > 1 }
+}
