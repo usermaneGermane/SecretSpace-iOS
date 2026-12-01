@@ -18,13 +18,17 @@ on your own network.
 | 1. The cryptography, byte for byte as on the PC | done |
 | 2. Accounts and vaults on the phone, sign-in from a server | core done |
 | 3. Sync (the same three-way merge as the PC) | core done |
-| 4. The app in SwiftUI: list, details, edit, generator, 2FA codes (typed or scanned) | next |
-| 5. A new account on the phone (phone only, or on your server), the Emergency Kit and the 12 words | |
-| 6. The desktop's look (its colours, Manrope, cards and tiles, light and dark; the PC's design rules) | |
-| 7. Face ID / Touch ID / passcode unlock, the master password sealed in the Secure Enclave | |
-| 8. Vaults, sharing, activity, password and recovery, import / export, settings: what Android has | core done |
-| 9. AutoFill: "Passwords" in iOS settings, filled from SecretSpace (a credential provider extension) | |
+| 4. The app in SwiftUI: list, details, edit, generator, 2FA codes (typed or scanned) | model done; screens written, not compiled yet |
+| 5. A new account on the phone (phone only, or on your server), the Emergency Kit and the 12 words | model done; screens written |
+| 6. The desktop's look (its colours, Manrope, cards and tiles, light and dark; the PC's design rules) | palette tested; screens written |
+| 7. Face ID / Touch ID / passcode unlock, the master password sealed in the Secure Enclave | model done; Secure Enclave code written |
+| 8. Vaults, sharing, activity, password and recovery, import / export, settings: what Android has | model done; screens written |
+| 9. AutoFill: "Passwords" in iOS settings, filled from SecretSpace (a credential provider extension) | written, not compiled yet |
 | 10. 1.0.0: after a test on a real iPhone | |
+
+"Written, not compiled yet": the SwiftUI screens and the iPhone services
+need Apple's iOS SDK, which comes out of Xcode.xip (see "Waiting for the iOS
+SDK" below). Everything else is built and tested on Linux.
 
 The order follows the Android app, which went the same way. Two things are
 different on an iPhone:
@@ -62,13 +66,82 @@ names where Swift allows:
 | `Importers` | CSV and JSON from other password managers, and the PC's CSV / JSON export, byte for byte (`importers`, `weblink`) |
 | `Totp`, `Passwords`, `Matching`, `UpdateCheck` | 2FA codes from a secret or a scanned `otpauth://` link; the generator and strength meter; AutoFill suggestions; "is there a newer version" (this repository's releases) |
 
-Left for the app, as they are iPhone things: the Keychain / Secure Enclave
-as a Secret Key store and Face ID, the screens, the QR scanner (the camera;
-what it reads goes to `Totp`), the clipboard, the AutoFill extension, the
-share sheet and file picker for import / export, and opening a release page.
-On an iPhone, a private server over HTTP or at a bare IP address also needs
-App Transport Security exceptions and the local network permission in the
-app's Info.plist.
+## The app layer
+
+Four more targets, laid out the way [xtool](https://github.com/xtool-org/xtool)
+builds an app (`xtool.yml`: the app is the library product `SecretSpace`,
+its AutoFill extension the library product `SecretSpaceAutoFill`):
+
+| Target | What it is | Built on Linux |
+|---|---|---|
+| `Sources/SecretSpaceModel` | the Android app's `AppState` and the logic of every screen, in plain Swift: tested | yes |
+| `App/SecretSpaceUI` | the desktop's look (`Look`, Manrope, `Parts`: bar, cards, buttons, tiles, fields, meter, dialogs) and the iPhone's services | empty there |
+| `App/SecretSpace` | the SwiftUI screens, one for each Android screen, and `@main` | empty there |
+| `App/SecretSpaceAutoFill` | the AutoFill credential provider extension | empty there |
+
+**The model** (`SecretSpaceModel`). `AppModel` is Android's `AppState`:
+which screen shows, what is open, what runs (`busy`), the message line, a
+sync's question, a new account and a recovery on their way, the lock after
+time away, the delay after wrong master passwords. After an unlock it runs
+the membership check (a vault this account was removed from goes at once)
+or, with "Sync when I unlock", a full sync whose questions wait for Sync;
+while the check runs, Sync answers "A sync is already running". Next to it,
+what each screen decides: the list and its search, order and "All vaults"
+(`VaultListing`), an entry and its 2FA code behind the master password, the
+form for a new or changed entry (`EntryForm`), the generator, earlier
+versions, the archive, the Vaults screen, members and sharing
+(`MembersModel`), activity and the server log, settings, the master
+password, a new phrase and recovery, import and export, a sync's conflicts,
+and what AutoFill offers for a site. Its messages are word for word
+Android's; only "fingerprint" becomes the phone's own word ("Face ID").
+It is `@Observable` (Observation works on Linux too), so SwiftUI redraws
+what reads it.
+
+The phone's services are protocols there (`Services.swift`), each with a
+fake in the tests: `KeyVault` (the key behind Face ID), `Pasteboard`,
+`Files`, `CameraAccess`, `ReleaseSource`, `LinkOpener`, `KeyValueStore`
+(UserDefaults), `Clock` and `Worker` (threads). `Biometrics` is Android's
+`Biometric` over a `KeyVault`: off until turned on per account, the master
+password sealed to the key and kept in memory only, so it is asked once each
+time the app starts.
+
+**On an iPhone** (`App/SecretSpaceUI/PhoneServices.swift`):
+
+- Face ID / Touch ID / passcode: a Secure Enclave P-256 key in the Keychain
+  whose private half needs the user (`.biometryAny` or the passcode); the
+  master password is sealed to its public half (ECIES). A face or finger
+  added since is noticed (the enrolment's `evaluatedPolicyDomainState`) and
+  turns it off, as Android's invalidated key does.
+- The clipboard: `UIPasteboard`, local only (no Universal Clipboard), with
+  an expiry of 30 seconds; whether it still holds this app's copy is told by
+  its change count, never by reading it (that would show iOS's paste banner).
+- The camera: AVFoundation's QR code reader; the document picker
+  (`fileImporter` / `fileExporter`) for certificates, imports, exports and
+  Emergency Kits; `ShareLink` to print or share a new account's kit.
+- An App Group (`group.io.github.usermanegermane.secretspace`) holds the
+  accounts and settings, so the AutoFill extension reads the same vaults.
+- `Info.plist`: Face ID and camera usage strings, the local network
+  permission, and `NSAllowsLocalNetworking` for a server at a LAN address;
+  its self-signed certificate is pinned by the core (`AccountServer`).
+
+**AutoFill** works as on Android: iOS is given no names beforehand; the
+user picks SecretSpace, unlocks and picks an entry (the site's first, a
+search for the rest). The extension is a process of its own, so it always
+asks for the master password: the copy Face ID opens lives in the app's
+memory only.
+
+## Waiting for the iOS SDK
+
+Nothing under `App/` has been compiled yet: there is no Mac, and xtool takes
+the iOS SDK out of Xcode.xip, which the owner has not provided yet. Once it
+is there (`xtool setup`, see `E:\CLAUDE\SecretSpace-Mobile-Env\ios\README.txt`):
+
+1. `xtool dev` in this folder; fix what the compiler finds in `App/`.
+2. Check each screen in light and dark against the Android app's.
+3. Face ID: turn it on, lock, unlock; add a face (or finger) and check it
+   turns itself off.
+4. AutoFill: needs the AutoFill and App Group entitlements, which a free
+   Apple ID likely cannot have (a paid developer account can).
 
 ## How it is kept in step with the PC
 
@@ -89,7 +162,11 @@ tested on Linux without a Mac or phone.
   more, with shared vaults), runs the tests against it, and lets them ask the
   PC's code to act in between (edit, sync, share, remove, describe, import,
   export). At the end the PC's code opens the account folder the Swift core
-  wrote. Without it those tests are skipped.
+  wrote. Without it those tests are skipped. The app model's tests
+  (`Tests/SecretSpaceModelTests`) use it too, as nora and jill: signing in,
+  a new account on the server, the unlock with its membership check or sync,
+  Sync's questions, sharing, the master password and recovery, each step
+  through `AppModel` as the screens call it.
 - CI does all of it against the PC app's current `main` on every change and
   once a week (`SECRETSPACE_LAB_REQUIRED=1`: a lab that did not start fails).
 
@@ -118,7 +195,7 @@ byte for byte only off Apple platforms, and check verification everywhere.
 Swift 6 (no Xcode project: a Swift package, which xtool builds into the app):
 
 ```bash
-swift test                                                         # core tests (lab tests skipped)
+swift test                                                         # core and app-model tests (lab tests skipped)
 python3 tools/make_vectors.py ../SecretSpace-Client-Windows/sourceFiles        # new test data
 python3 tools/make_merge_vectors.py ../SecretSpace-Client-Windows/sourceFiles  # new merge data
 python3 tools/lab_server.py ../SecretSpace-Client-Windows/sourceFiles -- swift test   # with the lab

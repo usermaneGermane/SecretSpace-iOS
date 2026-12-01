@@ -1,0 +1,24 @@
+# How xtool (github.com/xtool-org/xtool) builds the iPhone app from this package:
+# `xtool dev` in this folder, once the iOS SDK is installed (xtool setup).
+version: 1
+bundleID: io.github.usermanegermane.secretspace
+# The app's library product (Package.swift); SecretSpaceCore and SecretSpaceModel are libraries too.
+product: SecretSpace
+infoPath: App/Support/SecretSpace-Info.plist
+entitlementsPath: App/Support/SecretSpace.entitlements
+iconPath: App/Resources/AppIcon.png
+# Copied to the root of SecretSpace.app: the logo and the typeface (registered at start).
+resources:
+  - App/Resources/Logo.png
+  - App/Resources/Manrope-Regular.ttf
+  - App/Resources/Manrope-Bold.ttf
+  - App/Resources/Manrope-OFL.txt
+extensions:
+  # "Passwords" in iOS settings: SecretSpace.app/PlugIns/SecretSpaceAutoFill.appex
+  - product: SecretSpaceAutoFill
+    infoPath: App/Support/AutoFill-Info.plist
+    entitlementsPath: App/Support/AutoFill.entitlements
+    resources:
+      - App/Resources/Logo.png
+      - App/Resources/Manrope-Regular.ttf
+      - App/Resources/Manrope-Bold.ttf

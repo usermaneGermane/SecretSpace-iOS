@@ -1,0 +1,387 @@
+#if os(iOS)
+import SwiftUI
+import SecretSpaceCore
+import SecretSpaceModel
+import SecretSpaceUI
+
+/// The PC's Vaults window (Android's VaultsScreen): every vault with where it
+/// lives, and making, renaming, deleting (or leaving) and putting back vaults.
+struct VaultsScreen: View {
+    let model: AppModel
+    private enum Ask: Equatable { case new, rename(String, String), delete(String, String) }
+    @State private var ask: Ask? = nil
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let _ = model.version
+        if let open = model.open {
+            Page("Vaults", back: { model.screen = .vault }) {
+                PageBody {
+                    Muted("Each vault has its own key. Entries are added to the vault picked above the list.")
+                    Gap()
+                    ForEach(open.vaults(), id: \.id) { v in
+                        let (status, warning) = open.vaultStatus(v.id)
+                        Card {
+                            HStack(spacing: Sp.m) {
+                                Tile(v.name, size: 42)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(v.name).font(Typo.bodyBold).foregroundStyle(look.text).lineLimit(2)
+                                    Text(model.countText(v.id)).font(Typo.caption).foregroundStyle(look.muted)
+                                }
+                            }
+                            Gap(Sp.xs)
+                            Text(status).font(Typo.small).foregroundStyle(warning ? look.warn : look.muted)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 0) {
+                                    ForEach(Array(model.vaultActions(v).enumerated()), id: \.offset) { _, action in
+                                        button(action, v)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.bottom, Sp.s)
+                    }
+                    Gap()
+                    MainButton("New vault", wide: true) { ask = .new }.disabled(model.busy != nil)
+                }
+            }
+            .overlay { dialog }
+        }
+    }
+
+    @ViewBuilder private func button(_ action: AppModel.VaultAction, _ v: OpenAccount.VaultInfo) -> some View {
+        switch action {
+        case .open: LinkButton("Open") { model.openVault(v.id) }
+        case .activity: LinkButton("Activity") { model.screen = .activity(vaultId: v.id) }
+        // Always there, as the PC's Members button: when it cannot be shared yet it says why.
+        case .members(let label): LinkButton(label) { model.showMembers(v.id) }
+        case .rename: LinkButton("Rename") { ask = .rename(v.id, v.name) }
+        case .putBack: LinkButton("Put back") { model.putVaultBack(v.id, v.name) }
+        case .delete(let label): LinkButton(label, muted: true) { ask = .delete(v.id, v.name) }
+        }
+    }
+
+    @ViewBuilder private var dialog: some View {
+        switch ask {
+        case .new?:
+            NameDialog(title: "New vault", detail: "A name for it: Home, Work, a project.", initial: "", action: "Make vault",
+                       dismiss: { ask = nil }) { name in
+                ask = nil
+                model.newVault(name)
+            }
+        case .rename(let id, let name)?:
+            NameDialog(title: "Rename “\(name)”", detail: model.renameVaultNote(), initial: name, action: "Rename",
+                       dismiss: { ask = nil }) { new in
+                ask = nil
+                model.renameVault(id, new)
+            }
+        case .delete(let id, let name)?:
+            DeleteVaultDialog(model: model, vaultId: id, name: name) { ask = nil }
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
+private struct NameDialog: View {
+    let title: String, detail: String, initial: String, action: String
+    let dismiss: () -> Void
+    let apply: (String) -> Void
+    @State private var name = ""
+
+    var body: some View {
+        DialogBox(title, dismiss: dismiss) {
+            if !detail.isEmpty { Muted(detail) }
+            Field("Name", text: $name)
+        } buttons: {
+            QuietButton("Cancel", action: dismiss)
+            MainButton(action) { apply(name) }
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || name.trimmingCharacters(in: .whitespaces) == initial)
+        }
+        .onAppear { name = initial }
+    }
+}
+
+/// As on the PC: what goes, where, for whom; the master password confirms it.
+private struct DeleteVaultDialog: View {
+    let model: AppModel
+    let vaultId: String, name: String
+    let dismiss: () -> Void
+    @State private var password = ""
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let texts = model.deleteVaultDialog(vaultId, name)
+        DialogBox(texts.title, dismiss: dismiss) {
+            Text(texts.text).font(Typo.body).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
+            Gap(Sp.s)
+            Field("Master password", text: $password, secret: true)
+        } buttons: {
+            QuietButton("Cancel", action: dismiss)
+            DangerButton(texts.action) {
+                let typed = password
+                dismiss()
+                model.deleteVault(vaultId, name, password: typed)
+            }
+        }
+    }
+}
+
+/// The PC's Members window (Android's MembersScreen).
+struct MembersScreen: View {
+    let model: AppModel
+    @State private var members: MembersModel
+    @Environment(\.look) private var look
+
+    init(model: AppModel, vaultId: String) {
+        self.model = model
+        _members = State(initialValue: MembersModel(model, vaultId: vaultId))
+    }
+
+    var body: some View {
+        if let open = model.open {
+            Page(members.title, back: { model.screen = .vaults }) {
+                PageBody {
+                    Muted(members.intro)
+                    Gap()
+                    Card {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 0) {
+                                SectionLabel("Your fingerprint")
+                                Text(open.account.fingerprint).font(Typo.mono).foregroundStyle(look.text)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            QuietButton("Copy") {
+                                model.copy("Fingerprint", open.account.fingerprint, sensitive: false)
+                                model.say("Fingerprint copied")
+                            }
+                        }
+                        Gap(Sp.xs)
+                        Muted("Read it to someone who is about to share a vault with you, so they know the key is yours.",
+                              Typo.caption)
+                    }
+                    Gap()
+                    if let list = members.members {
+                        SectionLabel(members.countText)
+                        ForEach(list, id: \.username) { m in
+                            MemberCard(member: m, owner: members.isOwner,
+                                       check: { members.lookUp(m.username, role: nil) },
+                                       role: { members.ask = .role(m.username, m.role) },
+                                       remove: { members.ask = .remove(m.username) })
+                                .padding(.bottom, Sp.s)
+                        }
+                    } else {
+                        Muted("Asking the server…")
+                    }
+                    if members.isOwner {
+                        Gap()
+                        MainButton("Add a person", wide: true) { members.ask = .add }.disabled(model.busy != nil)
+                        Gap(Sp.s)
+                        QuietButton("Change key", wide: true) { members.ask = .changeKey }.disabled(model.busy != nil)
+                        Gap(Sp.xs)
+                        Muted("Change key gives the vault a new key without removing anyone.", Typo.caption)
+                    }
+                }
+            }
+            .overlay { dialog }
+            .task { members.reload() }
+        }
+    }
+
+    @ViewBuilder private var dialog: some View {
+        switch members.ask {
+        case nil:
+            EmptyView()
+        case .add?:
+            AddPersonDialog(vaultName: members.name, dismiss: { members.ask = nil }) { who, role in
+                members.lookUp(who.trimmingCharacters(in: .whitespaces), role: role)
+            }
+        case .fingerprint(let keys, let role)?:
+            FingerprintDialog(keys: keys, sharing: role != nil, dismiss: { members.ask = nil }) {
+                members.confirmFingerprint(keys, role: role)
+            }
+        case .role(let who, let current)?:
+            RoleDialog(who: who, current: current, dismiss: { members.ask = nil }) { members.setRole(who, $0) }
+        case .remove(let who)?:
+            ConfirmDialog("Remove \(who)", text: members.removeText(who), action: "Remove", danger: true,
+                          dismiss: { members.ask = nil }) { members.remove(who) }
+        case .changeKey?:
+            ConfirmDialog("Change the vault's key", text: members.changeKeyText, action: "Change key", danger: false,
+                          dismiss: { members.ask = nil }) { members.changeKey() }
+        }
+    }
+}
+
+private struct MemberCard: View {
+    let member: AccountSync.Member
+    let owner: Bool
+    let check: () -> Void, role: () -> Void, remove: () -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let (detail, warning) = MembersModel.detail(member)
+        Card {
+            HStack(spacing: Sp.m) {
+                Avatar(member.username, size: 40)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(member.username + (member.me ? "  (you)" : "")).font(Typo.bodyBold).foregroundStyle(look.text)
+                    Text(detail).font(Typo.small).foregroundStyle(warning ? look.warn : look.muted)
+                }
+            }
+            if !member.me && (!member.verified || owner) {
+                HStack(spacing: 0) {
+                    if !member.verified { LinkButton("Check", action: check) }
+                    if owner {
+                        LinkButton("Change role", action: role)
+                        LinkButton("Remove", muted: true, action: remove)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct AddPersonDialog: View {
+    let vaultName: String
+    let dismiss: () -> Void
+    let go: (String, String) -> Void
+    @State private var who = ""
+    @State private var role = AccountStore.ROLE_EDITOR
+
+    var body: some View {
+        DialogBox("Share “\(vaultName)”", dismiss: dismiss) {
+            Muted("With someone who has an account on the same server. They get the vault with their next sync.")
+            Field("Their username", text: $who, placeholder: "e.g. user1")
+            SectionLabel("They can")
+            ForEach(MembersModel.ROLES, id: \.0) { value, label, note in
+                RadioRow("\(label) — \(note)", selected: role == value) { role = value }
+            }
+        } buttons: {
+            QuietButton("Cancel", action: dismiss)
+            MainButton("Continue") { go(who, role) }.disabled(who.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+    }
+}
+
+/// The one check that keeps a dishonest server out: they read their fingerprint, and it must be this one.
+private struct FingerprintDialog: View {
+    let keys: AccountSync.ContactKeys
+    let sharing: Bool
+    let dismiss: () -> Void
+    let yes: () -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let t = MembersModel.fingerprintTexts(keys, sharing: sharing)
+        DialogBox(t.title, dismiss: dismiss) {
+            Text(t.ask).font(Typo.body).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
+            if let warning = t.warning {
+                Gap(Sp.s)
+                Text(warning).font(Typo.small).foregroundStyle(look.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            Gap(Sp.m)
+            SectionLabel(t.label)
+            Text(keys.fingerprint).font(Typo.mono).foregroundStyle(look.green)
+            Gap(Sp.s)
+            Muted(t.note, Typo.caption)
+        } buttons: {
+            QuietButton("It is different", action: dismiss)
+            MainButton(t.yes, action: yes)
+        }
+    }
+}
+
+private struct RoleDialog: View {
+    let who: String, current: String
+    let dismiss: () -> Void
+    let apply: (String) -> Void
+    @State private var role = ""
+
+    var body: some View {
+        DialogBox("What \(who) may do", dismiss: dismiss) {
+            ForEach(MembersModel.ROLES, id: \.0) { value, label, note in
+                RadioRow("\(label) — \(note)", selected: role == value) { role = value }
+            }
+        } buttons: {
+            QuietButton("Cancel", action: dismiss)
+            MainButton("Save") { apply(role) }.disabled(role == current)
+        }
+        .onAppear { role = current }
+    }
+}
+
+/// The PC's Activity window (Android's ActivityScreen): who changed what, newest first, signatures checked.
+struct ActivityScreen: View {
+    let model: AppModel
+    let vaultId: String
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let _ = model.version
+        if let open = model.open {
+            let rows = model.activity(vaultId)
+            let name = (try? open.account.vaultFile(vaultId).name) ?? ""
+            Page("Activity in “\(name)”", back: { model.screen = .vault }) {
+                PageBody {
+                    Muted("Who changed what, newest first. Values are never recorded, and neither is who looked at an " +
+                          "entry or copied a password.")
+                    Gap()
+                    if rows.isEmpty { Muted("Nothing yet. Changes made from this version on are listed here.", Typo.body) }
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        Card(padding: Sp.m) {
+                            Text(Times.long(row.at)).font(Typo.caption).foregroundStyle(look.muted)
+                            Text("\(row.by) \(row.what)").font(Typo.body)
+                                .foregroundStyle(row.state == Changelog.BAD ? look.danger : row.state == Changelog.UNKNOWN
+                                                 ? look.warn : look.text)
+                            if let note = AppModel.activityNote(row) {
+                                Text(note).font(Typo.small).foregroundStyle(row.state == Changelog.BAD ? look.danger : look.warn)
+                            }
+                        }
+                        .padding(.bottom, Sp.xs)
+                    }
+                    if model.canCheckSignatures(rows) {
+                        Gap()
+                        QuietButton("Check signatures", wide: true) { model.checkSignatures(rows) }.disabled(model.busy != nil)
+                    }
+                    if model.canSeeServerLog(vaultId) {
+                        Gap(Sp.s)
+                        QuietButton("Server log", wide: true) { model.screen = .serverLog(vaultId: vaultId) }
+                        Muted("What the server noted: uploads, members, key changes (owners only).", Typo.caption)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The PC's Server log window: what the server noted about the vault, with the address of each request.
+struct ServerLogScreen: View {
+    let model: AppModel
+    let vaultId: String
+    @State private var lines: [(String, String)]? = nil
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let name = (try? model.open?.account.vaultFile(vaultId).name) ?? ""
+        Page("Server log of “\(name)”", back: { model.screen = .activity(vaultId: vaultId) }) {
+            PageBody {
+                Muted("What the server noted about this vault, newest first, with the address each request came from. " +
+                      "The server cannot see inside the vault: which entry changed is in Activity.")
+                Gap()
+                if let lines {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Card(padding: Sp.m) {
+                            Text(Times.long(line.0)).font(Typo.caption).foregroundStyle(look.muted)
+                            Text(line.1).font(Typo.body).foregroundStyle(look.text)
+                        }
+                        .padding(.bottom, Sp.xs)
+                    }
+                } else {
+                    Muted("Asking the server…", Typo.body)
+                }
+            }
+        }
+        .task { model.loadServerLog(vaultId) { lines = $0 } }
+    }
+}
+#endif

@@ -1,0 +1,130 @@
+#if os(iOS)
+import SwiftUI
+import SecretSpaceCore
+import SecretSpaceModel
+import SecretSpaceUI
+
+/// The screen the model names, the line saying what runs, messages, and a
+/// sync's question (Android's ui/Root.kt).
+struct RootView: View {
+    let model: AppModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            look.bg.ignoresSafeArea()
+            screen
+                // A fresh screen each time: what was typed on the last one is not kept.
+                .id(model.screen)
+            if let busy = model.busy { BusyLine(text: busy) }
+        }
+        .overlay(alignment: .bottom) { Toast(model: model) }
+        .overlay { if let question = model.question { ConflictDialog(model: model, question: question) } }
+    }
+
+    @ViewBuilder private var screen: some View {
+        switch model.screen {
+        case .welcome: WelcomeScreen(model: model)
+        case .signIn: SignInScreen(model: model)
+        case .create: CreateScreen(model: model)
+        case .createKit: CreateKitScreen(model: model)
+        case .createWords: CreateWordsScreen(model: model)
+        case .createCheck: CreateCheckScreen(model: model)
+        case .unlock(let username): UnlockScreen(model: model, username: username)
+        case .vault: VaultScreen(model: model)
+        case .entry(let vaultId, let entryId): EntryScreen(model: model, vaultId: vaultId, entryId: entryId)
+        case .edit(let vaultId, let entryId): EditScreen(model: model, vaultId: vaultId, entryId: entryId)
+        case .history(let vaultId, let entryId): HistoryScreen(model: model, vaultId: vaultId, entryId: entryId)
+        case .archive(let vaultId): ArchiveScreen(model: model, vaultId: vaultId)
+        case .settings: SettingsScreen(model: model)
+        case .vaults: VaultsScreen(model: model)
+        case .members(let vaultId): MembersScreen(model: model, vaultId: vaultId)
+        case .activity(let vaultId): ActivityScreen(model: model, vaultId: vaultId)
+        case .newPhrase: NewPhraseScreen(model: model)
+        case .recover(let username): RecoverScreen(model: model, username: username)
+        case .recoverPassword: RecoverPasswordScreen(model: model)
+        case .recoverKit: RecoverKitScreen(model: model)
+        case .serverLog(let vaultId): ServerLogScreen(model: model, vaultId: vaultId)
+        case .connect: ConnectScreen(model: model)
+        }
+    }
+}
+
+/// What is running, at the top: a spinner in the green and the words.
+struct BusyLine: View {
+    let text: String
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: Sp.m) {
+            ProgressView().tint(look.green)
+            Text(text).font(Typo.smallBold).foregroundStyle(look.muted)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Sp.l)
+        .padding(.vertical, Sp.s)
+        .background(look.header)
+    }
+}
+
+/// A message as on the PC: the card colour, the text colour, a quiet Dismiss; gone after a while.
+struct Toast: View {
+    let model: AppModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        if let message = model.message {
+            HStack(alignment: .top, spacing: Sp.m) {
+                Text(message).font(Typo.body).foregroundStyle(look.text).frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Dismiss") { model.message = nil }.font(Typo.label).foregroundStyle(look.muted)
+            }
+            .padding(Sp.l)
+            .background(look.card, in: RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).stroke(look.border, lineWidth: 1))
+            .padding(Sp.l)
+            .task(id: message) {
+                // as long as a Snackbar shows: a short line 4 seconds, a long one 10
+                try? await Task.sleep(for: .seconds(message.count > 80 ? 10 : 4))
+                if model.message == message { model.message = nil }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// A sync's question: for each entry changed on both sides, which version to keep.
+struct ConflictDialog: View {
+    let model: AppModel
+    let question: Question
+    @State private var choices: [String: String] = [:]
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.questionTitle(question), dismiss: nil) {
+            VStack(alignment: .leading, spacing: Sp.s) {
+                ForEach(question.result.conflicts, id: \.id) { c in
+                    VStack(alignment: .leading, spacing: Sp.xs) {
+                        HStack(spacing: Sp.s) {
+                            Tile(c.site, size: 32)
+                            Text(c.site.isEmpty ? "(no name)" : c.site).font(Typo.bodyBold).foregroundStyle(look.text)
+                        }
+                        Muted(AppModel.conflictKind(c), Typo.caption)
+                        if let differs = AppModel.conflictDiffers(c) { Muted(differs, Typo.caption) }
+                        Muted(AppModel.conflictSide("Here", c.local), Typo.caption)
+                        Muted(AppModel.conflictSide("On the server", c.remote), Typo.caption)
+                        ForEach(AppModel.CONFLICT_CHOICES, id: \.0) { value, label in
+                            RadioRow(label, selected: (choices[c.id] ?? Merge.KEEP_BOTH) == value) { choices[c.id] = value }
+                        }
+                    }
+                    .padding(Sp.m)
+                    .background(look.input, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+                }
+            }
+        } buttons: {
+            QuietButton("Later") { model.answer(nil) }
+            MainButton("Done") { model.answerQuestion(choices) }
+        }
+    }
+}
+#endif
