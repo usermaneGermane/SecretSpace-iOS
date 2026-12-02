@@ -7,8 +7,10 @@ name: tests
 # tests run against the PC tests' copy of the server, over HTTPS with a
 # pinned self-signed certificate, with accounts the PC's code made;
 # afterwards the PC's code opens the account folder the Swift core wrote.
-# (Linux only: the core needs no Mac. The app itself is built with xtool
-# where the Apple ID is, never here.)
+# The second job compiles the iPhone app's code (App/) with Xcode for iOS, so
+# a change that breaks the screens or the AutoFill extension fails here too.
+# The installable app itself is put together and signed by xtool where the
+# Apple ID is, never here.
 on:
   push:
     branches: [main]
@@ -51,3 +53,19 @@ jobs:
         run: /tmp/py/bin/python tools/lab_server.py pc/sourceFiles -- swift test
       - name: The PC opens what Swift made
         run: /tmp/py/bin/python tools/check_on_pc.py pc/sourceFiles
+
+  iphone:
+    # Every file under App/ is `#if os(iOS)`: only a build for iOS compiles it.
+    # The library products are built (the screens, @main, the AutoFill class);
+    # the .app and .appex bundles are xtool's job (xtool.yml).
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode and the iOS SDK in use
+        run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+      - name: The app and the AutoFill extension, built for iOS
+        run: |
+          for scheme in SecretSpace SecretSpaceAutoFill; do
+            xcodebuild build -scheme "$scheme" -destination 'generic/platform=iOS' \
+              -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO -quiet
+          done

@@ -5,3 +5,4 @@ build/
 xtool/
 __pycache__/
 .DS_Store
+.bsp/

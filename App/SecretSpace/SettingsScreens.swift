@@ -29,7 +29,7 @@ struct SettingsScreen: View {
                         }
                         Rule()
                         SectionLabel("Fingerprint")
-                        Text(account.fingerprint).font(Typo.mono).foregroundStyle(look.text)
+                        Text((try? account.fingerprint) ?? "").font(Typo.mono).foregroundStyle(look.text)
                         Gap(Sp.xs)
                         Muted("Read it out to someone who shares a vault with you, so they can check it is you.", Typo.caption)
                     }
