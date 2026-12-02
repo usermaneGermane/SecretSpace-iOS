@@ -81,7 +81,15 @@ let package = Package(
             name: "SecretSpaceAutoFill",
             dependencies: ["SecretSpaceUI"],
             path: "App/SecretSpaceAutoFill",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            // Nothing calls the extension's code: iOS finds its class by the name in
+            // NSExtensionPrincipalClass. The link xtool runs (-dead_strip, entry point
+            // _NSExtensionMain) would drop it and leave an extension without a class,
+            // so the class is named a root of the link here.
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-u", "-Xlinker", "_OBJC_CLASS_$_CredentialProviderViewController"],
+                             .when(platforms: [.iOS])),
+            ]
         ),
         .testTarget(
             name: "SecretSpaceModelTests",

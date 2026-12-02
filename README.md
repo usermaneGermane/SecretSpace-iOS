@@ -18,17 +18,19 @@ on your own network.
 | 1. The cryptography, byte for byte as on the PC | done |
 | 2. Accounts and vaults on the phone, sign-in from a server | core done |
 | 3. Sync (the same three-way merge as the PC) | core done |
-| 4. The app in SwiftUI: list, details, edit, generator, 2FA codes (typed or scanned) | model done; screens written, not compiled yet |
-| 5. A new account on the phone (phone only, or on your server), the Emergency Kit and the 12 words | model done; screens written |
-| 6. The desktop's look (its colours, Manrope, cards and tiles, light and dark; the PC's design rules) | palette tested; screens written |
-| 7. Face ID / Touch ID / passcode unlock, the master password sealed in the Secure Enclave | model done; Secure Enclave code written |
-| 8. Vaults, sharing, activity, password and recovery, import / export, settings: what Android has | model done; screens written |
-| 9. AutoFill: "Passwords" in iOS settings, filled from SecretSpace (a credential provider extension) | written, not compiled yet |
+| 4. The app in SwiftUI: list, details, edit, generator, 2FA codes (typed or scanned) | model done; screens compiled, not yet on a phone |
+| 5. A new account on the phone (phone only, or on your server), the Emergency Kit and the 12 words | model done; screens compiled |
+| 6. The desktop's look (its colours, Manrope, cards and tiles, light and dark; the PC's design rules) | palette tested; screens compiled |
+| 7. Face ID / Touch ID / passcode unlock, the master password sealed in the Secure Enclave | model done; Secure Enclave code compiled |
+| 8. Vaults, sharing, activity, password and recovery, import / export, settings: what Android has | model done; screens compiled |
+| 9. AutoFill: "Passwords" in iOS settings, filled from SecretSpace (a credential provider extension) | compiled into the app's PlugIns; not yet on a phone |
 | 10. 1.0.0: after a test on a real iPhone | |
 
-"Written, not compiled yet": the SwiftUI screens and the iPhone services
-need Apple's iOS SDK, which comes out of Xcode.xip (see "Waiting for the iOS
-SDK" below). Everything else is built and tested on Linux.
+"Compiled": `xtool dev build` builds the whole app, AutoFill extension
+included, for iOS 17 and later with the iOS 27.2 SDK (no errors, no
+warnings), and CI compiles the same code with Xcode on every change. What
+only a phone can show is listed under "Waiting for the phone" below.
+Everything else is built and tested on Linux.
 
 The order follows the Android app, which went the same way. Two things are
 different on an iPhone:
@@ -130,18 +132,43 @@ search for the rest). The extension is a process of its own, so it always
 asks for the master password: the copy Face ID opens lives in the app's
 memory only.
 
-## Waiting for the iOS SDK
+## Waiting for the phone
 
-Nothing under `App/` has been compiled yet: there is no Mac, and xtool takes
-the iOS SDK out of Xcode.xip, which the owner has not provided yet. Once it
-is there (`xtool setup`, see `E:\CLAUDE\SecretSpace-Mobile-Env\ios\README.txt`):
+The app is built (`xtool dev build`, unsigned), and what it holds was checked:
 
-1. `xtool dev` in this folder; fix what the compiler finds in `App/`.
-2. Check each screen in light and dark against the Android app's.
-3. Face ID: turn it on, lock, unlock; add a face (or finger) and check it
+```
+SecretSpace.app/
+  SecretSpace                 the app (arm64, iOS 17.0 and later)
+  Info.plist                  Face ID, camera and local network texts, ATS local networking
+  AppIcon.png  Logo.png  Manrope-Regular.ttf  Manrope-Bold.ttf  Manrope-OFL.txt
+  PlugIns/SecretSpaceAutoFill.appex/
+    SecretSpaceAutoFill       the extension, with its CredentialProviderViewController
+    Info.plist                NSExtension: credential provider, that principal class
+    Logo.png  Manrope-Regular.ttf  Manrope-Bold.ttf
+```
+
+Both carry the entitlements (AutoFill, the App Group). Two things the
+first build settled:
+
+- `Account.fingerprint` throws (a damaged keyset); the screens show an empty
+  line then instead of not compiling.
+- Nothing calls the extension's code (iOS finds its class by its name), so the
+  link xtool runs, which strips what nothing uses, left an extension without
+  it. `Package.swift` now names the class as a root of that link
+  (`-u _OBJC_CLASS_$_CredentialProviderViewController`).
+
+What only an iPhone can show (`xtool dev` with the owner's Apple ID):
+
+1. Each screen in light and dark against the Android app's, and the icon on
+   the home screen (a loose `AppIcon.png`, no asset catalog).
+2. Face ID: turn it on, lock, unlock; add a face (or finger) and check it
    turns itself off.
-4. AutoFill: needs the AutoFill and App Group entitlements, which a free
-   Apple ID likely cannot have (a paid developer account can).
+3. The camera's QR reader, the file pickers, sharing a new account's kit.
+4. A server on the network: the local network prompt, then sign-in and sync
+   with the pinned certificate.
+5. AutoFill: needs the AutoFill and App Group entitlements, which a free
+   Apple ID likely cannot have (a paid developer account can); then pick
+   SecretSpace under Passwords and fill a site.
 
 ## How it is kept in step with the PC
 
@@ -169,6 +196,9 @@ tested on Linux without a Mac or phone.
   through `AppModel` as the screens call it.
 - CI does all of it against the PC app's current `main` on every change and
   once a week (`SECRETSPACE_LAB_REQUIRED=1`: a lab that did not start fails).
+  A second job compiles the iPhone app and its AutoFill extension with Xcode
+  for iOS (`xcodebuild`, macOS runner, unsigned), so the screens cannot break
+  unnoticed either.
 
 The certificate pinning: on Apple platforms `AccountServer` uses URLSession
 with a delegate that trusts the server's certificate file and nothing else.
@@ -204,6 +234,16 @@ python3 tools/check_on_pc.py ../SecretSpace-Client-Windows/sourceFiles         #
 
 The tools need Python 3 with the PC's `cryptography` (a venv is enough); the
 PC's GUI toolkit is not needed.
+
+The iPhone app (needs the iOS SDK from Xcode.xip, installed with `xtool setup`):
+
+```bash
+xtool dev build              # unsigned: xtool/SecretSpace.app, the AutoFill extension in PlugIns/
+xtool dev                    # signed with your Apple ID and installed on the phone
+```
+
+xtool has no `-j`; on a small machine put a `swift` first on `PATH` that adds
+`-j 2` to `swift build`.
 
 Development happens without a Mac: Swift and [xtool](https://github.com/xtool-org/xtool)
 in a WSL distro of its own (`E:\CLAUDE\SecretSpace-Mobile-Env\ios`, see its

@@ -148,11 +148,11 @@ struct MembersScreen: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 0) {
                                 SectionLabel("Your fingerprint")
-                                Text(open.account.fingerprint).font(Typo.mono).foregroundStyle(look.text)
+                                Text((try? open.account.fingerprint) ?? "").font(Typo.mono).foregroundStyle(look.text)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             QuietButton("Copy") {
-                                model.copy("Fingerprint", open.account.fingerprint, sensitive: false)
+                                model.copy("Fingerprint", (try? open.account.fingerprint) ?? "", sensitive: false)
                                 model.say("Fingerprint copied")
                             }
                         }
