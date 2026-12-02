@@ -69,3 +69,10 @@ jobs:
             xcodebuild build -scheme "$scheme" -destination 'generic/platform=iOS' \
               -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO -quiet
           done
+      - name: The iPhone code was really compiled (not empty modules)
+        run: |
+          for f in SettingsScreens.o CredentialProvider.o PhoneServices.o; do
+            found=$(find "$RUNNER_TEMP/dd" -path '*-iphoneos*' -name "$f" | head -1)
+            test -n "$found" || { echo "::error::$f was not built for iOS"; exit 1; }
+            echo "$f: $(stat -f %z "$found") bytes"
+          done
