@@ -103,12 +103,26 @@ final class PinnedTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
             completionHandler(.performDefaultHandling, nil)
             return
         }
+        // The server's own certificate, given to this device, is the pin: the
+        // certificate the server shows must be exactly that one. Apple's TLS
+        // policy (SecPolicyCreateSSL) is not used: it also enforces the rules
+        // for publicly trusted certificates (at most 398 days valid, and so
+        // on), which a private server's long-lived self-signed certificate
+        // never meets ("... is not standards compliant"). The basic X.509
+        // check still rejects a broken signature or a certificate out of date.
         let anchors = certificates.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
-        SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, challenge.protectionSpace.host as CFString))
+        let shown = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
+        let leaf = shown.map { SecCertificateCopyData($0) as Data }
+        SecTrustSetPolicies(trust, SecPolicyCreateBasicX509())
         SecTrustSetAnchorCertificates(trust, anchors as CFArray)
         SecTrustSetAnchorCertificatesOnly(trust, true)
         var error: CFError?
-        if !anchors.isEmpty && SecTrustEvaluateWithError(trust, &error) {
+        guard let leaf, certificates.contains(leaf) else {
+            rejected = "not the server's certificate"
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        if SecTrustEvaluateWithError(trust, &error) {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             rejected = error.map { CFErrorCopyDescription($0) as String } ?? "not the server's certificate"
@@ -124,7 +138,8 @@ final class PinnedTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 /// A private server has a self-signed certificate: with a `caFile` only that
 /// certificate is trusted, never the system's list. On Apple platforms the
 /// request goes through URLSession, whose delegate checks the server against
-/// it (SecTrust with it as the only anchor, the host name included).
+/// it (the server must show exactly that certificate, valid by date and
+/// signature; Apple's public-certificate rules are not applied).
 /// Elsewhere (Linux, where the tests run) FoundationNetworking has no trust
 /// delegate and no way to give it a certificate, so the request goes through
 /// libcurl itself (CCurlShim) with the file as its only CA.
