@@ -6,3 +6,4 @@ xtool/
 __pycache__/
 .DS_Store
 .bsp/
+.xtool.yml.full

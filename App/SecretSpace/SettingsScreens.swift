@@ -179,8 +179,14 @@ private struct SecuritySettings: View {
             Rule()
             // iOS does not tell an app whether it is the AutoFill provider; the way there is in Settings.
             Text("AutoFill").font(Typo.bodyBold).foregroundStyle(look.text)
-            Muted("Let SecretSpace fill in logins in other apps and in Safari: in the iPhone's Settings → General → " +
-                  "AutoFill & Passwords, turn on SecretSpace.")
+            if AppGroup.autofillBuiltIn {
+                Muted("Let SecretSpace fill in logins in other apps and in Safari: in the iPhone's Settings → General → " +
+                      "AutoFill & Passwords, turn on SecretSpace.")
+            } else {
+                // The build for a free Apple ID (xtool-free.yml): Apple gives AutoFill to paid accounts only.
+                Muted("Not in this build: AutoFill needs an app signed with a paid Apple Developer account. " +
+                      "Copy a password here and paste it instead.")
+            }
         }
         .overlay {
             if asking {
