@@ -13,12 +13,33 @@ import SecretSpaceModel
 /// The App Group the app and its AutoFill extension share: the accounts'
 /// folder and the settings live there, so "Passwords" in iOS settings reads
 /// the same vaults (entitlement com.apple.security.application-groups).
+///
+/// The build for a free Apple ID (xtool-free.yml) has no App Group and no
+/// AutoFill extension: then the accounts and the settings stay in the app's
+/// own container (Application Support, UserDefaults.standard).
 public enum AppGroup {
     public static let id = "group.io.github.usermanegermane.secretspace"
 
+    /// The group's folder, or nil when the app was signed without the entitlement.
+    static var container: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id)
+    }
+
+    /// Whether this app has the App Group (the full build, signed by a paid account).
+    public static var available: Bool { container != nil }
+
+    /// The settings' UserDefaults suite: the group's when there is one, else the app's own.
+    public static var suite: String? { available ? id : nil }
+
+    /// Whether this build carries the AutoFill extension (PlugIns/SecretSpaceAutoFill.appex).
+    public static var autofillBuiltIn: Bool {
+        guard let plugins = Bundle.main.builtInPlugInsURL else { return false }
+        return FileManager.default.fileExists(atPath: plugins.appendingPathComponent("SecretSpaceAutoFill.appex").path)
+    }
+
     /// The app's own folder: in the App Group when the entitlement is there, else Application Support.
     public static var root: URL {
-        if let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) {
+        if let shared = container {
             return shared.appendingPathComponent("SecretSpace", isDirectory: true)
         }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -29,7 +50,7 @@ public enum AppGroup {
     public static func makeModel(links: LinkOpener) -> AppModel {
         let root = Self.root
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let services = Services(worker: DispatchWorker(), clock: SystemClock(), settings: DefaultsStore(suite: id),
+        let services = Services(worker: DispatchWorker(), clock: SystemClock(), settings: DefaultsStore(suite: suite),
                                 keyVault: SecureEnclaveKeyVault(), pasteboard: SystemPasteboard(), files: FoundationFiles(),
                                 camera: SystemCamera(), releases: GitHubReleases(), links: links)
         return AppModel(root: root, services: services)
@@ -45,7 +66,7 @@ public enum AppGroup {
 /// and compared before each use, as Android invalidates its key.
 public final class SecureEnclaveKeyVault: KeyVault {
     static let ALGORITHM = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
-    let settings = DefaultsStore(suite: AppGroup.id)
+    let settings = DefaultsStore(suite: AppGroup.suite)
 
     public init() {}
 

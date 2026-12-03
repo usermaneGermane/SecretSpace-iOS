@@ -39,9 +39,10 @@ different on an iPhone:
   colours and typeface, never the platform's defaults);
 - AutoFill needs an app extension with Apple's AutoFill Credential Provider
   entitlement, and installing on a phone needs an Apple ID. A free Apple ID
-  installs for 7 days at a time and may not be given that entitlement; a paid
-  Apple Developer account (99 USD a year) is likely needed for step 9 and for
-  anything beyond the owner's own phone.
+  installs for 7 days at a time and cannot be given that entitlement, so it
+  gets a build without AutoFill (see "A free Apple ID" below); a paid Apple
+  Developer account (99 USD a year) is needed for step 9 and for anything
+  beyond the owner's own phone.
 
 "Core done" means everything behind those screens is in
 `Sources/SecretSpaceCore`, ported from the Android app's core (which mirrors
@@ -122,6 +123,9 @@ time the app starts.
   Emergency Kits; `ShareLink` to print or share a new account's kit.
 - An App Group (`group.io.github.usermanegermane.secretspace`) holds the
   accounts and settings, so the AutoFill extension reads the same vaults.
+  Signed without it (the free build), the app keeps them in its own
+  container (Application Support, `UserDefaults.standard`), and Settings says
+  AutoFill is not in this build.
 - `Info.plist`: Face ID and camera usage strings, the local network
   permission, and `NSAllowsLocalNetworking` for a server at a LAN address;
   its self-signed certificate is pinned by the core (`AccountServer`).
@@ -167,8 +171,9 @@ What only an iPhone can show (`xtool dev` with the owner's Apple ID):
 4. A server on the network: the local network prompt, then sign-in and sync
    with the pinned certificate.
 5. AutoFill: needs the AutoFill and App Group entitlements, which a free
-   Apple ID likely cannot have (a paid developer account can); then pick
-   SecretSpace under Passwords and fill a site.
+   Apple ID cannot have (a paid developer account can); then pick
+   SecretSpace under Passwords and fill a site. Steps 1-4 work with the free
+   build.
 
 ## How it is kept in step with the PC
 
@@ -244,6 +249,50 @@ xtool dev                    # signed with your Apple ID and installed on the ph
 
 xtool has no `-j`; on a small machine put a `swift` first on `PATH` that adds
 `-j 2` to `swift build`.
+
+### A free Apple ID
+
+A free Apple ID (an Apple "Personal Team") cannot sign everything the full
+build carries, so there is a second build for it:
+
+```bash
+tools/build_free.sh                # unsigned: xtool/SecretSpace.app, no PlugIns/, no entitlements
+tools/build_free.sh run --usb      # signed with the Apple ID of `xtool auth`, installed over USB
+tools/build_free.sh run --usb --udid <UDID>   # one phone of several (`xtool devices` lists them)
+```
+
+`xtool-free.yml` is `xtool.yml` without the AutoFill extension and without
+the entitlements file. xtool reads only `./xtool.yml`, so the script puts the
+free one in its place for that one run and puts the full one back when xtool
+ends. Plain `xtool dev ...` stays the full build.
+
+| | Full build (`xtool.yml`) | Free build (`xtool-free.yml`) |
+|---|---|---|
+| AutoFill extension (`PlugIns/SecretSpaceAutoFill.appex`) | yes | no |
+| App Group entitlement | yes | no: accounts and settings in the app's own container |
+| AutoFill Credential Provider entitlement | yes | no |
+| Face ID / Touch ID / passcode (Secure Enclave key in the Keychain), clipboard, camera, files, sharing, sync | yes | yes (none of them needs an entitlement) |
+
+Why:
+
+- **AutoFill Credential Provider**: Apple's
+  [capability table](https://developer.apple.com/help/account/reference/supported-capabilities-ios)
+  gives it to the Apple Developer Program and the Enterprise Program, not to
+  "Apple Developer" (a free Apple ID). xtool 1.24.0 also has no mapping for it,
+  so it would stay in the signature without being in the profile, and iOS
+  refuses such an install. The extension does nothing without it.
+- **App Groups**: Apple's table allows them for a free Apple ID, but xtool
+  1.24.0 removes them when the team is free (`AppGroupEntitlement` is
+  `isFree: false`, "FIXME: Enable app groups on free accounts", in
+  `Sources/XKit/DeveloperServices/App IDs/Entitlements/DeveloperServicesCapability.swift`).
+  Without the extension nothing shares the group anyway.
+- **App extensions** as such are allowed (xtool registers each `.appex` as an
+  App ID of its own), but a free Apple ID may register 10 App IDs per 7 days
+  and its installs expire after 7 days: rebuild and reinstall then.
+
+Accounts made in the free build stay in its own container: a later full
+build (signed by a paid account) does not see them, so sign in from the
+server again, or export and import.
 
 Development happens without a Mac: Swift and [xtool](https://github.com/xtool-org/xtool)
 in a WSL distro of its own (`E:\CLAUDE\SecretSpace-Mobile-Env\ios`, see its

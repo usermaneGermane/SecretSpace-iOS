@@ -1,0 +1,24 @@
+# The build for a FREE Apple ID (an Apple "Personal Team"): xtool.yml without
+# what a free account cannot sign. tools/build_free.sh puts it in place of
+# xtool.yml for one xtool run (xtool 1.24.0 reads only ./xtool.yml) and puts
+# the full one back afterwards.
+#
+# Left out, and why (README: "A free Apple ID"):
+# - the AutoFill extension (PlugIns/SecretSpaceAutoFill.appex): it needs the
+#   AutoFill Credential Provider entitlement, which Apple gives only to the paid
+#   programs, and xtool cannot add it to a profile;
+# - the entitlements file (AutoFill and the App Group): xtool drops App Groups
+#   for a free team, and without the extension nothing shares the group. The
+#   app then keeps its accounts and settings in its own container.
+# Everything else is the same as xtool.yml: Face ID with the Secure Enclave key,
+# the Keychain, the camera, files, sharing and sync need no entitlement.
+version: 1
+bundleID: io.github.usermanegermane.secretspace
+product: SecretSpace
+infoPath: App/Support/SecretSpace-Info.plist
+iconPath: App/Resources/AppIcon.png
+resources:
+  - App/Resources/Logo.png
+  - App/Resources/Manrope-Regular.ttf
+  - App/Resources/Manrope-Bold.ttf
+  - App/Resources/Manrope-OFL.txt
