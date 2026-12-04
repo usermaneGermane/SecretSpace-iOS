@@ -571,6 +571,39 @@ public struct DialogBox<Content: View, Buttons: View>: View {
     }
 }
 
+/// A dialog asked for anywhere on a screen, drawn by the root over the whole
+/// screen. An `.overlay` on a card or a section is only as big as that card,
+/// and the screen's later buttons are drawn over it (seen on the phone: the
+/// 2FA dialog under Earlier versions / Move / Archive).
+public struct DialogSlot {
+    let view: AnyView
+}
+
+public struct DialogKey: PreferenceKey {
+    public static let defaultValue: DialogSlot? = nil
+    public static func reduce(value: inout DialogSlot?, nextValue: () -> DialogSlot?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+extension View {
+    /// Shows `content` (a DialogBox or one built on it) over the whole screen while `shown`.
+    public func dialog<D: View>(_ shown: Bool, @ViewBuilder _ content: () -> D) -> some View {
+        let view = shown ? AnyView(content()) : nil
+        // transform, not set: a dialog asked for further in (a section) still shows
+        return transformPreference(DialogKey.self) { value in
+            if let view { value = DialogSlot(view: view) }
+        }
+    }
+
+    /// Where the dialogs of `.dialog` are drawn: once, at the root.
+    public func dialogHost() -> some View {
+        overlayPreferenceValue(DialogKey.self) { slot in
+            if let slot { slot.view }
+        }
+    }
+}
+
 /// A yes-or-no dialog: the text, Cancel, and the action (red when it cannot be undone).
 public struct ConfirmDialog: View {
     @Environment(\.look) private var look

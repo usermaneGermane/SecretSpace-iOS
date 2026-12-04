@@ -85,7 +85,7 @@ struct EntryScreen: View {
                     }
                 }
             }
-            .overlay {
+            .dialog(confirmArchive) {
                 if confirmArchive {
                     ConfirmDialog("Archive “\(site)”?", text: "It leaves the list and can be restored from the Archive.",
                                   action: "Archive", danger: false, dismiss: { confirmArchive = false }) {
@@ -154,7 +154,7 @@ private struct TotpCard: View {
                 }
             }
         }
-        .overlay {
+        .dialog(asking) {
             if asking {
                 DialogBox("Show 2FA code", dismiss: { asking = false }) {
                     Text("Enter your master password to see the code for “\(String(site.prefix(40)))”. SecretSpace asks " +
@@ -268,7 +268,7 @@ struct ArchiveScreen: View {
                     }
                 }
             }
-            .overlay {
+            .dialog(doomed != nil) {
                 if let e = doomed {
                     ConfirmDialog("Delete “\(Py.text(e, "site"))” for good?",
                                   text: "This cannot be undone, here or on your other devices after they sync.",

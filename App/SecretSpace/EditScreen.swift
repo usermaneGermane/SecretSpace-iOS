@@ -52,7 +52,7 @@ struct EditScreen: View {
                 MainButton("Save", wide: true) { form.save(model) }.disabled(!form.canSave(model))
             }
         }
-        .overlay { if generating { GeneratorDialog(dismiss: { generating = false }) { form.password = $0; generating = false } } }
+        .dialog(generating) { if generating { GeneratorDialog(dismiss: { generating = false }) { form.password = $0; generating = false } } }
         .fullScreenCover(isPresented: $scanning) {
             ScanView(found: { text in
                 scanning = false

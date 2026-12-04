@@ -162,7 +162,7 @@ struct ImportFlow: ViewModifier {
                 }
             }
             .onChange(of: active) { _, now in if now { model.away = true } }
-            .overlay {
+            .dialog(ask != nil) {
                 if let a = ask {
                     ConfirmDialog("Import accounts", text: a.message, action: "Import", danger: false,
                                   dismiss: { ask = nil }) {
@@ -199,7 +199,7 @@ struct ExportFlow: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .overlay {
+            .dialog(active) {
                 if active {
                     DialogBox("Export “\(vaultName)” unencrypted", dismiss: { active = false }) {
                         Text(AppModel.exportWarning(vaultName)).font(Typo.body).foregroundStyle(look.muted)

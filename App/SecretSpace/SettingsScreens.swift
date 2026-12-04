@@ -59,7 +59,7 @@ struct SettingsScreen: View {
                     Muted("SecretSpace for iPhone \(AppVersion.VERSION)", Typo.caption)
                 }
             }
-            .overlay {
+            .dialog(removing) {
                 if removing {
                     DialogBox("Remove “\(account.username)” from this phone?", dismiss: { removing = false }) {
                         Text(model.removeAccountText()).font(Typo.body).foregroundStyle(look.muted)
@@ -103,7 +103,7 @@ private struct ServerSettings: View {
                 QuietButton("Connect to a server…") { model.screen = .connect }
             }
         }
-        .overlay {
+        .dialog(leaving) {
             if leaving {
                 ConfirmDialog("Stop syncing on this phone?", text: "The entries stay on this phone and the server keeps its " +
                               "copy, but changes no longer go between them. You can connect again later.",
@@ -188,7 +188,7 @@ private struct SecuritySettings: View {
                       "Copy a password here and paste it instead.")
             }
         }
-        .overlay {
+        .dialog(asking) {
             if asking {
                 DialogBox("Unlock with \(kind)", dismiss: { asking = false }) {
                     Text("Enter the master password of “\(model.open?.account.username ?? "")” to turn it on.")
@@ -271,7 +271,7 @@ private struct PasswordSettings: View {
             Gap(Sp.s)
             QuietButton("New phrase…") { model.startNewPhrase() }.disabled(model.busy != nil)
         }
-        .overlay { if changing { ChangePasswordDialog(model: model) { changing = false } } }
+        .dialog(changing) { if changing { ChangePasswordDialog(model: model) { changing = false } } }
         .fileExporter(isPresented: $saving, document: TextFile(model.accountKit()?.text ?? ""), contentType: .plainText,
                       defaultFilename: model.accountKit()?.name ?? "SecretSpace Emergency Kit.txt") { result in
             model.away = false
