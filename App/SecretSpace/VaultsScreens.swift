@@ -45,7 +45,7 @@ struct VaultsScreen: View {
                     MainButton("New vault", wide: true) { ask = .new }.disabled(model.busy != nil)
                 }
             }
-            .overlay { dialog }
+            .dialog(ask != nil) { dialog }
         }
     }
 
@@ -183,7 +183,7 @@ struct MembersScreen: View {
                     }
                 }
             }
-            .overlay { dialog }
+            .dialog(members.ask != nil) { dialog }
             .task { members.reload() }
         }
     }

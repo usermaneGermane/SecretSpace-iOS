@@ -18,6 +18,7 @@ struct RootView: View {
                 .id(model.screen)
             if let busy = model.busy { BusyLine(text: busy) }
         }
+        .dialogHost()
         .overlay(alignment: .bottom) { Toast(model: model) }
         .overlay { if let question = model.question { ConflictDialog(model: model, question: question) } }
     }
