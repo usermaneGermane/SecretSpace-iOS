@@ -23,9 +23,11 @@ let package = Package(
         .library(name: "SecretSpaceAutoFill", targets: ["SecretSpaceAutoFill"]),
     ],
     dependencies: [
-        // HKDF, X25519, Ed25519, AES-GCM, SHA-256. On Apple platforms it is
-        // CryptoKit itself; elsewhere the same API over BoringSSL.
-        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "6.0.0"),
+        // HKDF, X25519, Ed25519, AES-GCM, SHA-256, and ML-KEM-768 / ML-DSA-65
+        // from seeds (post-quantum, DESIGN-PQC.md). On Apple platforms it is
+        // CryptoKit itself (ML-KEM / ML-DSA from iOS 26 on); elsewhere the same
+        // API over BoringSSL, which has them from swift-crypto 4.0.0 on.
+        .package(url: "https://github.com/apple/swift-crypto.git", "4.0.0" ..< "6.0.0"),
     ],
     targets: [
         // Argon2id: the reference C implementation (P-H-C/phc-winner-argon2,
@@ -98,7 +100,8 @@ let package = Package(
         ),
         .testTarget(
             name: "SecretSpaceCoreTests",
-            dependencies: ["SecretSpaceCore"],
+            // Crypto: the post-quantum tests check the design's steps with the primitives themselves.
+            dependencies: ["SecretSpaceCore", .product(name: "Crypto", package: "swift-crypto")],
             resources: [.copy("vectors.json"), .copy("merge-vectors.json")]
         ),
     ]

@@ -266,7 +266,7 @@ final class AppModelLabTests: XCTestCase {
         members.reload()
         XCTAssertEqual(members.members?.map { $0.username }, ["nora"])
         XCTAssertEqual(members.countText, "1 member")
-        XCTAssertEqual(MembersModel.detail(members.members![0]).0, "Owner")
+        XCTAssertEqual(MembersModel.detail(members.members![0]).0, "Owner  ·  classic")       // the server says how it is wrapped
 
         members.lookUp("bob", role: AccountStore.ROLE_EDITOR)
         guard case .fingerprint(let keys, let role)? = members.ask else { return XCTFail("no fingerprint asked: \(m.message ?? "")") }
@@ -312,7 +312,7 @@ final class AppModelLabTests: XCTestCase {
         members.reload()
         let bob = members.members!.first { $0.username == "bob" }!
         if !bob.verified {
-            XCTAssertEqual(MembersModel.detail(bob).0, "Owner  ·  fingerprint not checked on this phone")
+            XCTAssertEqual(MembersModel.detail(bob).0, "Owner  ·  classic  ·  fingerprint not checked on this phone")
             XCTAssertTrue(MembersModel.detail(bob).1)
             members.lookUp("bob", role: nil)
             guard case .fingerprint(let keys, let r)? = members.ask, r == nil else { return XCTFail("no fingerprint asked") }
@@ -321,7 +321,7 @@ final class AppModelLabTests: XCTestCase {
         }
         XCTAssertTrue(members.members!.first { $0.username == "bob" }!.verified)
         XCTAssertEqual(MembersModel.detail(members.members!.first { $0.username == "bob" }!).0,
-                       "Owner  ·  fingerprint checked on this phone")
+                       "Owner  ·  classic  ·  fingerprint checked on this phone")
         m.deleteVault(shelf.id, shelf.name, password: "nora's pass")
         XCTAssertEqual(m.message, "You left “Bob's shelf for nora”")
         XCTAssertNil(m.vault(named: "Bob's shelf for nora"))

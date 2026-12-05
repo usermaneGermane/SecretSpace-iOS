@@ -93,7 +93,7 @@ final class FakeKeyVault: KeyVault {
     func deleteKey(_ username: String) { keys[username] = nil }
 }
 
-final class FakePasteboard: Pasteboard {
+final class FakePasteboard: SecretSpaceModel.Pasteboard {
     var string: String? = nil
     private(set) var lastSensitive = false
     private(set) var lastExpiry: Double? = nil

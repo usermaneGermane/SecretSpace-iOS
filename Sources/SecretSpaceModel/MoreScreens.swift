@@ -31,6 +31,53 @@ extension AppModel {
         changed()
     }
 
+    // ------------------------------------------------------------------ post-quantum (DESIGN-PQC.md, owner decision D1)
+    /// Settings -> Post-quantum protection: off by default.
+    public var pqOn: Bool { open?.account.pqEnabled ?? false }
+
+    /// The line under the switch: a refusal while it is in view, else what the switch does now.
+    public var pqHint: String {
+        if pqPublishing { return "Publishing your post-quantum keys…" }
+        if let pqRefused { return pqRefused }
+        return open?.pqHint() ?? ""
+    }
+
+    /// Can the switch be used on this iPhone at all (iOS 26 or newer)?
+    public var pqCanSwitch: Bool { AccountCrypto.pqAvailable }
+
+    public static let pqAbout = "Vault keys wrapped with X25519 + ML-KEM-768 together; your post-quantum keys are signed " +
+        "with ML-DSA-65."
+
+    /// Turning it on publishes the account's post-quantum keys (needs a server with pq1, and iOS 26 or newer);
+    /// a refusal leaves it off and is shown in place of the line under it.
+    public func setPqProtection(_ on: Bool) {
+        guard let open else { return }
+        pqRefused = nil
+        if !on {
+            do { try open.setPqProtection(false) } catch { say(errorText(error)) }
+            changed()
+            return
+        }
+        if busy != nil { return }
+        pqPublishing = true
+        changed()
+        run("Publishing your post-quantum keys…") {
+            do {
+                let outcome = try open.setPqProtection(true)
+                self.ui {
+                    self.pqPublishing = false
+                    if outcome == "published" { self.say("Post-quantum protection is on") }
+                    self.changed()
+                }
+            } catch let e as SecretSpaceError {
+                self.ui { self.pqPublishing = false; self.pqRefused = errorText(e); self.changed() }
+            } catch {
+                self.ui { self.pqPublishing = false; self.changed() }
+                throw error
+            }
+        }
+    }
+
     /// "Synced with your server" or "On this phone only".
     public var whereText: String { open?.account.server != nil ? "Synced with your server" : "On this phone only" }
 

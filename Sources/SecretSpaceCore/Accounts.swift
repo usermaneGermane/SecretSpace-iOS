@@ -345,10 +345,14 @@ public final class Account {
     public func setInfo(_ key: String, _ value: JSON) throws { try writeInfo(info.with((key, value))) }
 
     // -- other people ------------------------------------------------------
+    /// Another account's keys. The post-quantum keys are kept only once their
+    /// signatures checked out (AccountSync.lookupContact); nil if none.
     public struct Contact {
         public let publicKey: Data
         public let signingKey: Data
         public let verified: Bool
+        public let mlkemPublic: Data?
+        public let mldsaPublic: Data?
     }
 
     /// The keys this device has seen for another account, or nil.
@@ -356,19 +360,60 @@ public final class Account {
         guard let found = info.obj("fingerprints_seen")?.obj(name),
               let pub = try? AccountCrypto.unb64(found.text("public_key"), "key"),
               let sig = try? AccountCrypto.unb64(found.text("signing_key"), "key") else { return nil }
-        return Contact(publicKey: pub, signingKey: sig, verified: found.flag("verified"))
+        func pq(_ key: String) -> Data? {
+            guard let text = found.text(key), !text.isEmpty else { return nil }
+            return try? AccountCrypto.unb64(text, "key")
+        }
+        return Contact(publicKey: pub, signingKey: sig, verified: found.flag("verified"),
+                       mlkemPublic: pq("mlkem_public"), mldsaPublic: pq("mldsa_public"))
     }
 
-    public func rememberContact(_ name: String, _ publicKey: Data, _ signingKey: Data, _ verified: Bool) throws {
-        let seen = (info.obj("fingerprints_seen") ?? .emptyObject).with((name, .object([
+    /// Keep an account's keys, so a later change of them is noticed. The post-quantum keys only when checked (both or none).
+    public func rememberContact(_ name: String, _ publicKey: Data, _ signingKey: Data, _ verified: Bool,
+                                mlkemPublic: Data? = nil, mldsaPublic: Data? = nil) throws {
+        var fields: [(String, JSON)] = [
             ("public_key", .string(AccountCrypto.b64(publicKey))), ("signing_key", .string(AccountCrypto.b64(signingKey))),
             ("verified", .bool(verified)), ("seen_at", .string(Disk.utcNow())),
-        ])))
+        ]
+        if let mlkemPublic, let mldsaPublic {
+            fields.append(("mlkem_public", .string(AccountCrypto.b64(mlkemPublic))))
+            fields.append(("mldsa_public", .string(AccountCrypto.b64(mldsaPublic))))
+        }
+        let seen = (info.obj("fingerprints_seen") ?? .emptyObject).with((name, .object(fields)))
         try writeInfo(info.with(("fingerprints_seen", seen)))
     }
 
     public func signingKeyFor(_ name: String) -> Data? {
         name == username ? try? AccountCrypto.signingKeyOf(keyset) : contact(name)?.signingKey
+    }
+
+    // -- post-quantum protection (DESIGN-PQC.md, owner decision D1) ----------
+    /// Settings -> "Post-quantum protection": off unless the user turns it on (step 1: when every device is updated).
+    public var pqEnabled: Bool { info.flag("pq_on") }
+
+    public func setPqEnabled(_ on: Bool) throws { try writeInfo(info.with(("pq_on", .bool(on)))) }
+
+    /// Has the account's server got its post-quantum keys (seen in /v2/me)?
+    public var pqPublished: Bool { info.flag("pq_published") }
+
+    public func setPqPublished(_ published: Bool) throws {
+        if pqPublished != published { try writeInfo(info.with(("pq_published", .bool(published)))) }
+    }
+
+    /// May a vault key be wrapped to this account post-quantum? Its switch is
+    /// on, its keys are on its server -- and this iPhone has ML-KEM (iOS 26 or newer).
+    public var pqReady: Bool { pqEnabled && pqPublished && AccountCrypto.pqAvailable }
+
+    /// A vault key wrapped to this account's own keys: hybrid when `pq`
+    /// (default: `pqReady`, and only in the current format), else classic in `fmt`.
+    public func wrapForSelf(_ key: Data, _ vaultId: Data, pq: Bool? = nil, fmt: Format = AccountCrypto.NOW) throws -> String {
+        if (pq ?? pqReady) && fmt == AccountCrypto.NOW {
+            return try AccountCrypto.wrapKeyPq(recipientPublic: try AccountCrypto.publicKeyOf(keyset),
+                                               recipientMlkemPublic: try AccountCrypto.mlkemPublicOf(keyset),
+                                               vaultKey: key, vaultId: vaultId, member: username)
+        }
+        return try AccountCrypto.wrapKey(recipientPublic: try AccountCrypto.publicKeyOf(keyset), vaultKey: key,
+                                         vaultId: vaultId, member: username, fmt: fmt)
     }
 
     // -- its vaults --------------------------------------------------------
@@ -441,8 +486,7 @@ public final class Account {
         if nameTaken(clean) { throw ValueError("There is already a vault called \u{201C}\(clean)\u{201D}.") }
         let id = AccountCrypto.newVaultId()
         let key = AccountCrypto.newVaultKey()
-        let wrapped = try AccountCrypto.wrapKey(recipientPublic: try AccountCrypto.publicKeyOf(keyset), vaultKey: key,
-                                                vaultId: id, member: username)
+        let wrapped = try wrapForSelf(key, id)
         let made = VaultFile(folder, id, key, clean, false)
         try made.save(Entries.emptyVault())
         try writeVaults(extra().with((made.hex, .object([
@@ -482,8 +526,9 @@ public final class Account {
         let old = try vaultFile(vaultId)
         let data = old.hasFile ? try? old.load() : nil
         let base = old.loadBase()
+        // What each member's copy of the old key was is no longer known.
         try writeVaults(extra().with((vaultId, vaultRecord(vaultId).with(
-            ("wrapped_key", .string(wrappedKey)), ("key_generation", .int(Int64(generation)))))))
+            ("wrapped_key", .string(wrappedKey)), ("key_generation", .int(Int64(generation)))).without("wrap_kinds"))))
         vaultKeys[vaultId] = newKey
         let new = try vaultFile(vaultId)
         if let data { try new.save(data) } else { old.removeFiles() }
@@ -539,11 +584,12 @@ public final class Account {
         let after: String? = trimmed.isEmpty ? nil : String(trimmed)
         var fresh = info.with(("server", after.map { .object([("url", .string($0)), ("ca_file", .string(caFile))]) } ?? .null))
         if after != before && !Servers.same(after, before) {
-            let serverOnly: Set<String> = ["on_server", "gone_from_server", "rename_pending", "role", "key_generation", "members"]
+            let serverOnly: Set<String> = ["on_server", "gone_from_server", "rename_pending", "role", "key_generation", "members",
+                                           "wrap_kinds"]
             let extra = extra()
             fresh = fresh.with(("vaults", .object(extra.keys.map { id in
                 (id, .object((extra[id]?.objectValue ?? []).filter { !serverOnly.contains($0.0) }))
-            })))
+            }))).without("pq_published")                  // that server had the PQ keys
         }
         try writeInfo(fresh)
     }

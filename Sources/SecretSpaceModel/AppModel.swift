@@ -116,6 +116,9 @@ public final class AppModel {
     public private(set) var newPhrase: Recovery.NewPhrase? = nil
     public private(set) var version = 0
     public private(set) var newerRelease: UpdateCheck.Release? = nil
+    /// Settings -> Post-quantum protection: its keys going to the server now, or why the server refused them.
+    public internal(set) var pqPublishing = false
+    public internal(set) var pqRefused: String? = nil
 
     /// When the app went to the background; it locks if it stays there too long.
     @ObservationIgnored private var leftAt = 0.0
@@ -535,6 +538,7 @@ public final class AppModel {
         question?.answer(nil)
         question = nil
         newPhrase = nil
+        pqRefused = nil
         let name = open?.account.username
         open = nil
         vaultId = nil

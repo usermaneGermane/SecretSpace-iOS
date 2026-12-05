@@ -78,6 +78,11 @@ public enum AccountSync {
         /// "new", "known" or "changed".
         public let status: String
         public let verified: Bool
+        /// Post-quantum keys, only when both their signatures checked out; else nil.
+        public let mlkemPublic: Data?
+        public let mldsaPublic: Data?
+        /// Said when the server's PQ keys did not check out (they were ignored), else "".
+        public let pqWarning: String
     }
 
     /// Another account's keys from the server, set against what this device saw before.
@@ -93,20 +98,198 @@ public enum AccountSync {
                             "them to update and sync once.")
         }
         if name == account.username { throw SyncError("That is your own account.") }
+        // Post-quantum keys (DESIGN-PQC.md §3): taken only when both signatures hold -- Ed25519 by the signing
+        // key above, ML-DSA by the new key itself. A bad signature means no PQ keys, never trusted ones. An
+        // iPhone before iOS 26 cannot check them, and so takes none.
+        var mlkem: Data? = nil
+        var mldsa: Data? = nil
+        var pqWarning = ""
+        var pqFields: [String: String] = [:]
+        for k in PQ_FIELDS { pqFields[k] = reply.text(k) ?? "" }
+        if AccountCrypto.pqAvailable && pqFields.values.contains(where: { !$0.isEmpty }) {
+            do {
+                (mlkem, mldsa) = try AccountCrypto.verifyPqKeys(signing, name, pqFields)
+            } catch is CryptoError {
+                pqWarning = "The server's post-quantum keys for \u{201C}\(name)\u{201D} do not check out; they were ignored."
+            }
+        }
         var status = "new"
         var verified = false
         if let seen = account.contact(name) {
-            let same = seen.publicKey == pub && seen.signingKey == signing
+            var same = seen.publicKey == pub && seen.signingKey == signing
+            // PQ keys are set once: different ones, or none where there were some, is a change like the other
+            // keys. (Some where there were none is the account turning post-quantum on.)
+            if seen.mlkemPublic != nil && (seen.mlkemPublic != mlkem || seen.mldsaPublic != mldsa) { same = false }
             status = same ? "known" : "changed"
             verified = same && seen.verified
         }
         return ContactKeys(username: name, publicKey: pub, signingKey: signing,
                            fingerprint: AccountCrypto.accountFingerprint(publicKey: pub, signingKey: signing),
-                           status: status, verified: verified)
+                           status: status, verified: verified, mlkemPublic: mlkem, mldsaPublic: mldsa,
+                           pqWarning: pqWarning)
     }
 
+    static let PQ_FIELDS = ["mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa"]
+
     public static func trustContact(_ account: Account, _ keys: ContactKeys, _ verified: Bool) throws {
-        try account.rememberContact(keys.username, keys.publicKey, keys.signingKey, verified)
+        try account.rememberContact(keys.username, keys.publicKey, keys.signingKey, verified,
+                                    mlkemPublic: keys.mlkemPublic, mldsaPublic: keys.mldsaPublic)
+    }
+
+    /// A known contact who has since published checked PQ keys: remember them, keeping whether the fingerprint was compared.
+    public static func notePqKeys(_ account: Account, _ keys: ContactKeys) throws {
+        guard let seen = account.contact(keys.username) else { return }
+        if keys.status == "known" && keys.mlkemPublic != nil && seen.mlkemPublic == nil {
+            try trustContact(account, keys, seen.verified)
+        }
+    }
+
+    // ------------------------------------------------------------------ post-quantum protection (DESIGN-PQC.md; D1, D2)
+    /// The account's PQ keys onto its server, once, when its switch is on and
+    /// the server has pq1. Notes whether the server holds THIS account's PQ
+    /// keys (`Account.pqPublished`). Returns that. An iPhone before iOS 26
+    /// does nothing here.
+    @discardableResult
+    public static func publishPqKeys(_ account: Account, _ server: AccountServer, me: JSON? = nil) throws -> Bool {
+        if try !server.hasPq() || !AccountCrypto.pqAvailable { return false }
+        let ours = AccountCrypto.b64(try AccountCrypto.mlkemPublicOf(account.keyset))
+        let there = try (me ?? server.me()).text("mlkem_public") ?? ""
+        if !there.isEmpty {
+            // Set before (by this or another device of the account).
+            try account.setPqPublished(there == ours)
+            return account.pqPublished
+        }
+        if !account.pqEnabled {
+            try account.setPqPublished(false)
+            return false
+        }
+        do {
+            try server.putPqKeys(try AccountCrypto.signPqKeys(account.keyset, account.username))
+        } catch is Conflict409 {
+            // Another device of the account was first: they are the same keys.
+            try account.setPqPublished((try server.me().text("mlkem_public") ?? "") == ours)
+            return account.pqPublished
+        }
+        try account.setPqPublished(true)
+        return true
+    }
+
+    /// Settings -> "Post-quantum protection". Off: only remembered (keys on a
+    /// server stay there; they cannot be withdrawn). On: an account on a server
+    /// publishes its PQ keys now -- a server without pq1 throws SyncError and
+    /// the switch stays off; so does an iPhone before iOS 26. Returns "off",
+    /// "stored" (no server) or "published". `session`: a server to log in to
+    /// instead of the account's (tests).
+    @discardableResult
+    public static func setPqProtection(_ account: Account, _ on: Bool, session: AccountServer? = nil) throws -> String {
+        if !on {
+            try account.setPqEnabled(false)
+            return "off"
+        }
+        if !AccountCrypto.pqAvailable { throw SyncError(AccountCrypto.PQ_NEEDS_IOS + " Post-quantum protection stays off.") }
+        if account.server == nil && session == nil {
+            try account.setPqEnabled(true)
+            return "stored"
+        }
+        let server = try loggedIn(account, session)
+        defer { server.logout() }
+        if try !server.hasPq() { throw SyncError(AccountServer.PQ_TOO_OLD) }
+        try account.setPqEnabled(true)
+        do {
+            try publishPqKeys(account, server)
+        } catch {
+            try account.setPqEnabled(false)
+            throw error
+        }
+        return "published"
+    }
+
+    /// Is a hybrid wrap written for `name` (DESIGN-PQC.md §6)? The server has
+    /// pq1, the vault is in the current format, and the member's PQ keys are
+    /// published and checked -- for this account, its switch is on and its keys
+    /// are on the server.
+    static func pqFor(_ account: Account, _ server: AccountServer, _ fmt: Format, _ name: String,
+                      _ keys: ContactKeys? = nil) throws -> Bool {
+        if fmt != AccountCrypto.NOW || !AccountCrypto.pqAvailable { return false }
+        if try !server.hasPq() { return false }
+        if name == account.username { return account.pqReady }
+        return keys?.mlkemPublic != nil && keys?.mldsaPublic != nil
+    }
+
+    static func wrap(_ account: Account, _ server: AccountServer, _ key: Data, _ vaultId: Data, _ fmt: Format,
+                     _ name: String, _ keys: ContactKeys? = nil) throws -> String {
+        if name == account.username {
+            return try account.wrapForSelf(key, vaultId, pq: try pqFor(account, server, fmt, name), fmt: fmt)
+        }
+        guard let them = keys else { throw ValueError("no keys for \(name)") }
+        if try pqFor(account, server, fmt, name, them), let mlkem = them.mlkemPublic {
+            return try AccountCrypto.wrapKeyPq(recipientPublic: them.publicKey, recipientMlkemPublic: mlkem, vaultKey: key,
+                                               vaultId: vaultId, member: name)
+        }
+        return try AccountCrypto.wrapKey(recipientPublic: them.publicKey, vaultKey: key, vaultId: vaultId, member: name,
+                                         fmt: fmt)
+    }
+
+    /// A vault made here, about to go onto the server for the first time: its
+    /// key wrapped as this server can take it (hybrid only with pq1). The key
+    /// has never left this device, so wrapping it again is safe.
+    static func ownWrapForServer(_ account: Account, _ server: AccountServer, _ vaultId: String, _ record: JSON) throws -> JSON {
+        let file = try account.vaultFile(vaultId)
+        let wanted = try pqFor(account, server, file.fmt, account.username)
+        if (AccountCrypto.wrapKind(record.text("wrapped_key") ?? "") == "pq") == wanted { return record }
+        try account.markVault(vaultId, ("wrapped_key", .string(try account.wrapForSelf(file.vaultKey, file.id, pq: wanted,
+                                                                                         fmt: file.fmt))))
+        return account.vaultRecord(vaultId)
+    }
+
+    static func noteWrapKinds(_ account: Account, _ vaultId: String, _ kinds: [(String, String)], replace: Bool = false) throws {
+        var known = replace ? JSON.emptyObject : (account.vaultRecord(vaultId).obj("wrap_kinds") ?? .emptyObject)
+        for (member, kind) in kinds { known = known.with((member, .string(kind))) }
+        try account.markVault(vaultId, ("wrap_kinds", known))
+    }
+
+    /// "pq", "classic", or "" when not known. A server with pq1 says it for
+    /// every member in /members ("wrap", from the stored wrapped key's length);
+    /// an older one does not, and then only what this account holds itself and
+    /// what this device wrapped are known.
+    public static func wrapKindOf(_ account: Account, _ vaultId: String, _ member: String, listed: JSON? = nil) -> String {
+        if let found = listed?["wrap"] {
+            let kind = found.stringValue ?? ""
+            return kind == "pq" || kind == "classic" ? kind : ""
+        }
+        let record = account.vaultRecord(vaultId)
+        if member == account.username, let held = record.text("wrapped_key"), !held.isEmpty {
+            return AccountCrypto.wrapKind(held)
+        }
+        return record.obj("wrap_kinds")?.text(member) ?? ""
+    }
+
+    /// Decision D2: show "Upgrade to post-quantum" for a vault this account
+    /// owns when everyone in it (this account included) has checked PQ keys
+    /// but not every copy of its key is known to be a hybrid wrap. Pressing it
+    /// is Change key (`changeKey`), which then writes hybrid wraps. Never done
+    /// on its own.
+    public static func pqUpgradeOffered(_ account: Account, _ server: AccountServer, _ vaultId: String) throws -> Bool {
+        if vaultId == account.personalId || account.vaultRole(vaultId) != AccountStore.ROLE_OWNER || !account.pqReady {
+            return false
+        }
+        if try !server.hasPq() { return false }
+        let listing = try server.members(vaultId)
+        if !membersConverted(listing) { return false }
+        let listed = (listing["members"]?.arrayValue ?? []).filter { if case .object = $0 { return true }; return false }
+        if listed.allSatisfy({ wrapKindOf(account, vaultId, $0.text("username") ?? "", listed: $0) == "pq" }) { return false }
+        for m in listed {
+            let name = m.text("username") ?? ""
+            if name == account.username { continue }
+            let keys: ContactKeys
+            do {
+                keys = try lookupContact(account, server, name)
+            } catch is SyncError {
+                return false
+            }
+            if keys.status == "changed" || keys.mlkemPublic == nil { return false }
+        }
+        return true
     }
 
     // ------------------------------------------------------------------ sessions
@@ -242,6 +425,7 @@ public enum AccountSync {
         if try server.hasRecovery() && !me.flag("can_recover") {
             try server.putRecoveryProof(try AccountCrypto.recoveryProof(account.keyset))
         }
+        try publishPqKeys(account, server, me: me)
         if let sealed = me.text("recovery"), !sealed.isEmpty, sealed != (try account.sealedFiles())["recovery"] {
             try account.setRecovery(sealed)
         }
@@ -265,6 +449,7 @@ public enum AccountSync {
                     }
                     continue
                 }
+                record = try ownWrapForServer(account, server, vaultId, record)
                 let wrapped = record.text("wrapped_key")!
                 do {
                     try server.createVault(vaultId, try file.sealedName(), wrapped,
@@ -279,7 +464,8 @@ public enum AccountSync {
                     continue
                 }
                 try account.markVault(vaultId, ("on_server", .bool(true)), ("gone_from_server", .bool(false)),
-                                      ("key_signer", .string(account.username)))
+                                      ("key_signer", .string(account.username)),
+                                      ("wrap_kinds", .object([(account.username, .string(AccountCrypto.wrapKind(wrapped)))])))
                 changes.uploaded.append(file.name)
                 continue
             }
@@ -470,11 +656,11 @@ public enum AccountSync {
         if account.vaultRole(vaultId) != AccountStore.ROLE_OWNER { throw SyncError("Only an owner of this vault can share it.") }
         let file = try account.vaultFile(vaultId)
         if file.personal { throw SyncError("The personal vault cannot be shared; make another vault for that.") }
-        let wrapped = try AccountCrypto.wrapKey(recipientPublic: keys.publicKey, vaultKey: file.vaultKey, vaultId: file.id,
-                                                member: keys.username, fmt: file.fmt)
+        let wrapped = try wrap(account, server, file.vaultKey, file.id, file.fmt, keys.username, keys)
         try server.putMember(vaultId, keys.username, role, wrappedKey: wrapped,
                              keySig: try signKey(account, vaultId, file.generation, keys.username, wrapped))
         try trustContact(account, keys, true)
+        try noteWrapKinds(account, vaultId, [(keys.username, AccountCrypto.wrapKind(wrapped))])
         let count = try server.members(vaultId)["members"]?.arrayValue?.count ?? 1
         try account.markVault(vaultId, ("members", .int(Int64(max(1, count)))))
     }
@@ -486,6 +672,19 @@ public enum AccountSync {
         public let addedAt: String
         public let me: Bool
         public let verified: Bool
+        /// How their copy of the vault key is wrapped: "pq", "classic" or "" (not known).
+        public let wrap: String
+
+        public init(username: String, role: String, addedBy: String, addedAt: String, me: Bool, verified: Bool,
+                    wrap: String = "") {
+            self.username = username
+            self.role = role
+            self.addedBy = addedBy
+            self.addedAt = addedAt
+            self.me = me
+            self.verified = verified
+            self.wrap = wrap
+        }
     }
 
     /// The vault's members as the server lists them, with "me" and "fingerprint checked on this phone".
@@ -495,7 +694,8 @@ public enum AccountSync {
             let name = m.text("username") ?? ""
             return Member(username: name, role: m.text("role") ?? "", addedBy: m.text("added_by") ?? "",
                           addedAt: m.text("added_at") ?? "", me: name == account.username,
-                          verified: account.contact(name)?.verified == true)
+                          verified: account.contact(name)?.verified == true,
+                          wrap: wrapKindOf(account, vaultId, name, listed: m))
         }
         try account.markVault(vaultId, ("members", .int(Int64(max(1, found.count)))))
         return found
@@ -545,21 +745,19 @@ public enum AccountSync {
         let generation = file.generation + 1
         var wrapped: [(String, String)] = []
         for name in staying {
-            let pub: Data
-            if name == account.username {
-                pub = try AccountCrypto.publicKeyOf(account.keyset)
-            } else {
-                let keys = try lookupContact(account, server, name)
-                if keys.status == "changed" {
+            var keys: ContactKeys? = nil
+            if name != account.username {
+                let found = try lookupContact(account, server, name)
+                keys = found
+                if found.status == "changed" {
                     throw KeyChanged("The server now gives different keys for \u{201C}\(name)\u{201D} than this phone has " +
                                      "seen before. Nothing was changed. Check with \(name) (Members \u{2192} Check), or " +
                                      "remove them too.")
                 }
-                if keys.status == "new" { try trustContact(account, keys, false) }
-                pub = keys.publicKey
+                if found.status == "new" { try trustContact(account, found, false) } else { try notePqKeys(account, found) }
             }
-            wrapped.append((name, try AccountCrypto.wrapKey(recipientPublic: pub, vaultKey: newKey, vaultId: file.id,
-                                                            member: name, fmt: fmt)))
+            // Hybrid where every rule of DESIGN-PQC.md §6 holds, else classic.
+            wrapped.append((name, try wrap(account, server, newKey, file.id, fmt, name, keys)))
         }
         let sigs = try wrapped.map { ($0.0, JSON.string(try signKey(account, vaultId, generation, $0.0, $0.1))) }
         let body: JSON = .object([
@@ -578,6 +776,7 @@ public enum AccountSync {
         // The server has it; now this phone. (Interrupted here, the next sync takes the key from the server.)
         try account.rekeyVault(vaultId, wrapped.first { $0.0 == account.username }!.1, generation)
         try account.markVault(vaultId, ("key_signer", .string(account.username)))
+        try noteWrapKinds(account, vaultId, wrapped.map { ($0.0, AccountCrypto.wrapKind($0.1)) }, replace: true)
         try account.vaultFile(vaultId).saveBase(merged, baseOrigin(server.url, view.int("revision") ?? (sync.revision + 1)))
         try account.markVault(vaultId, ("members", .int(Int64(staying.count))))
         return merged
