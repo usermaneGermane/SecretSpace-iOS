@@ -41,8 +41,8 @@ final class ExportForPcTests: XCTestCase {
         try Data(out.dumps().utf8).write(to: target)
     }
 
-    /// Post-quantum (DESIGN-PQC.md §7): the PQ keys, their two signatures and
-    /// hybrid wraps made HERE, for the PC's code to check and open
+    /// Post-quantum (DESIGN-PQC.md §7): the PQ keys, their two signatures,
+    /// hybrid wraps and (step 2a, §11) key_sig / key_sig_pq pairs made HERE, for the PC's code to check and open
     /// (tools/check_on_pc.py). Written to build/iphone-pq-made.json (or to
     /// $SECRETSPACE_PQ_EXPORT).
     func testExportPostQuantum() throws {
@@ -53,14 +53,26 @@ final class ExportForPcTests: XCTestCase {
             let (kem, dsa) = try ac.pqSeeds(keyset)
             let fields = try ac.signPqKeys(keyset, user)
             var wraps: [JSON] = []
+            var keySigs: [JSON] = []
             for _ in 0..<2 {
                 let id = ac.newVaultId(), key = ac.newVaultKey()
+                let wrapped = try ac.wrapKeyPq(recipientPublic: try ac.publicKeyOf(keyset),
+                                               recipientMlkemPublic: try ac.mlkemPublicOf(keyset),
+                                               vaultKey: key, vaultId: id, member: user)
                 wraps.append(.object([
                     ("vault_id", .string(ac.b64(id))), ("vault_key", .string(ac.b64(key))),
-                    ("wrapped", .string(try ac.wrapKeyPq(recipientPublic: try ac.publicKeyOf(keyset),
-                                                         recipientMlkemPublic: try ac.mlkemPublicOf(keyset),
-                                                         vaultKey: key, vaultId: id, member: user))),
+                    ("wrapped", .string(wrapped)),
                 ]))
+                // step 2a: key_sig_pq (ML-DSA-65) next to key_sig (Ed25519), over the same key message
+                for (member, generation) in [(user, 0), ("bob \u{2713}", 3)] {
+                    let message = try AccountSync.keyMessage(id.hex, generation, member, wrapped, user)
+                    keySigs.append(.object([
+                        ("vault_hex", .string(id.hex)), ("generation", .int(Int64(generation))),
+                        ("member", .string(member)), ("wrapped", .string(wrapped)), ("signer", .string(user)),
+                        ("message", .string(ac.b64(message))), ("key_sig", .string(try ac.sign(keyset, message))),
+                        ("key_sig_pq", .string(try ac.signPq(keyset, message))),
+                    ]))
+                }
             }
             accounts.append(.object([
                 ("username", .string(user)), ("keyset", JSON(keyset)),
@@ -68,6 +80,7 @@ final class ExportForPcTests: XCTestCase {
                 ("fields", .object(["mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa"].map { ($0, .string(fields[$0]!)) })),
                 ("wraps", .array(wraps)),
                 ("mldsa_hello", .string(ac.b64(try ac.mldsaSign(keyset, Data("hello".utf8))))),
+                ("key_sigs", .array(keySigs)),
             ]))
         }
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

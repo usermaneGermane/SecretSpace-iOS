@@ -158,6 +158,10 @@ open class AccountServer {
     public static let FEATURE_PQ = "pq1"
     public static let PQ_TOO_OLD = "This server cannot keep post-quantum keys yet: it needs SecretSpace Server 2.6.0 " +
         "(Linux) / 2.5.0 (Windows) or newer. Post-quantum protection stays off."
+    /// ... and of one that keeps an ML-DSA-65 signature (`key_sig_pq`) next to
+    /// each wrapped key's Ed25519 one, and takes a missing one afterwards
+    /// (POST /v2/vaults/{id}/key-sig-pq): DESIGN-PQC.md step 2a.
+    public static let FEATURE_PQ2 = "pq2"
     public static let MIN_SERVER = "2.1.0"
     public static let CLIENT_HEADER = "X-SecretSpace-Client"
 
@@ -420,6 +424,7 @@ open class AccountServer {
     public func hasRecovery() throws -> Bool { try has(Self.FEATURE_RECOVERY) }
     public func hasSignedKeys() throws -> Bool { try has(Self.FEATURE_SIGNED_KEYS) }
     public func hasPq() throws -> Bool { try has(Self.FEATURE_PQ) }
+    public func hasPq2() throws -> Bool { try has(Self.FEATURE_PQ2) }
 
     static func obj(_ pairs: (String, String)...) -> JSON { .object(pairs.map { ($0.0, .string($0.1)) }) }
 
@@ -478,14 +483,25 @@ open class AccountServer {
 
     open func members(_ vaultId: String) throws -> JSON { try request("GET", "/v2/vaults/\(vaultId)/members") }
 
-    public func putKeySig(_ vaultId: String, _ keySig: String) throws {
-        try request("PUT", "/v2/vaults/\(vaultId)/key-sig", Self.obj(("key_sig", keySig)))
+    public func putKeySig(_ vaultId: String, _ keySig: String, _ keySigPq: String = "") throws {
+        var body: [(String, JSON)] = [("key_sig", .string(keySig))]
+        if !keySigPq.isEmpty { body.append(("key_sig_pq", .string(keySigPq))) }
+        try request("PUT", "/v2/vaults/\(vaultId)/key-sig", .object(body))
+    }
+
+    /// Add the ML-DSA signature to `member`'s wrapped key, which this account
+    /// signed with Ed25519 before (step 2a back-fill). Set once.
+    public func putKeySigPq(_ vaultId: String, _ member: String, _ keySigPq: String) throws {
+        try request("POST", "/v2/vaults/\(vaultId)/key-sig-pq", Self.obj(("member", member), ("key_sig_pq", keySigPq)))
     }
 
     @discardableResult
-    public func createVault(_ vaultId: String, _ sealedName: String, _ wrappedKey: String, _ keySig: String = "") throws -> JSON {
-        try request("POST", "/v2/vaults", Self.obj(("id", vaultId), ("name", sealedName), ("wrapped_key", wrappedKey),
-                                                   ("key_sig", keySig)))
+    public func createVault(_ vaultId: String, _ sealedName: String, _ wrappedKey: String, _ keySig: String = "",
+                            _ keySigPq: String = "") throws -> JSON {
+        var body: [(String, JSON)] = [("id", .string(vaultId)), ("name", .string(sealedName)),
+                                      ("wrapped_key", .string(wrappedKey)), ("key_sig", .string(keySig))]
+        if !keySigPq.isEmpty { body.append(("key_sig_pq", .string(keySigPq))) }
+        return try request("POST", "/v2/vaults", .object(body))
     }
 
     @discardableResult
@@ -496,10 +512,11 @@ open class AccountServer {
     /// Add a member or change their role; a new member comes with their wrapped key and its signature.
     @discardableResult
     public func putMember(_ vaultId: String, _ username: String, _ role: String, wrappedKey: String? = nil,
-                          keySig: String? = nil) throws -> JSON {
+                          keySig: String? = nil, keySigPq: String? = nil) throws -> JSON {
         var body: [(String, JSON)] = [("role", .string(role))]
         if let wrappedKey, !wrappedKey.isEmpty { body.append(("wrapped_key", .string(wrappedKey))) }
         if let keySig, !keySig.isEmpty { body.append(("key_sig", .string(keySig))) }
+        if let keySigPq, !keySigPq.isEmpty { body.append(("key_sig_pq", .string(keySigPq))) }
         return try request("PUT", "/v2/vaults/\(vaultId)/members/" + Self.quote(username), .object(body))
     }
 

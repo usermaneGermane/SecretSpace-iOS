@@ -33,6 +33,8 @@ TOKEN = "lab-token-that-is-long-enough"
 PW = "lab pass – ünïcode ✓"
 CAROL_PW = "carol's pass"
 PCS = {}                     # name -> that account, open on its PC
+KITS = {}                    # name -> (password, Secret Key text), for another device of it
+AGAIN = iter(range(1, 1 << 30))              # numbers those other devices
 SERVER = {}                  # url, ca_file: for a PC that signs in; store: its folder
 
 split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
@@ -251,6 +253,7 @@ def pc_action(name, body):
         assert account_sync.connect(account, SERVER["url"], SERVER["ca_file"], TOKEN) == "created"
         sync_all(account)
         PCS[body["who"]] = account
+        KITS[body["who"]] = (password, made.secret_key_text)
         return {"username": body["who"], "password": password, "secret_key_text": made.secret_key_text,
                 "fingerprint": account.fingerprint}
     if name == "pq_on":                # {who}: Settings -> Post-quantum protection on a PC
@@ -268,6 +271,50 @@ def pc_action(name, body):
             raw = base64.b64decode(m["wrapped_key"])
             out[who] = [raw[0], len(raw)]
         return {"wraps": out}
+    # -- post-quantum signatures on vault keys (step 2a, PqSign2Test) ------------
+    if name == "change_key":           # {who, name}: Change key on a PC, nobody removed
+        device("pc-" + body["who"])
+        who = PCS[body["who"]]
+        vault_id = vault_named(who, body["name"])
+        with_server(who, lambda s: account_sync.change_key(who, s, vault_id, who.vault_file(vault_id).load()))
+        return {}
+    if name in ("members_get", "members_put"):     # {vault[, members]}: the server's members.json, as a liar edits it
+        path = secretspace_server.AccountStore(SERVER["store"])._members_path(body["vault"])
+        if name == "members_put":
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(body["members"], f)
+            return {}
+        with open(path, encoding="utf-8") as f:
+            return {"members": json.load(f)}
+    if name == "record_put":           # {who, fields}: fields of the server's account record replaced
+        path = secretspace_server.AccountStore(SERVER["store"])._account_path(body["who"])
+        with open(path, encoding="utf-8") as f:
+            record = json.load(f)
+        record.update(body["fields"])
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(record, f)
+        return {}
+    if name == "pq_signed_by":         # {vault, member, who}: the entry's two signatures, checked by the PC's code
+        path = secretspace_server.AccountStore(SERVER["store"])._members_path(body["vault"])
+        with open(path, encoding="utf-8") as f:
+            members = json.load(f)
+        e = members["members"][body["member"]]
+        keyset = PCS[body["who"]].keyset
+        message = account_sync.key_message(body["vault"], int(members.get("key_generation", 0)), body["member"],
+                                           e["wrapped_key"], e["key_signer"])
+        return {"signer": e["key_signer"],
+                "ed25519": account_crypto.verify(account_crypto.signing_key_of(keyset), message, e.get("key_sig", "")),
+                "pq": bool(e.get("key_sig_pq")) and account_crypto.verify_pq(
+                    account_crypto.mldsa_public_of(keyset), message, e["key_sig_pq"])}
+    if name == "sign_in_again":        # {who, contacts}: the account on a new PC; its vaults and contacts' ML-DSA keys
+        who = body["who"]
+        device("pc-%s-again-%d" % (who, next(AGAIN)))
+        account, _ = account_sync.sign_in(SERVER["url"], SERVER["ca_file"], who, *KITS[who])
+        out = {}
+        for contact in body.get("contacts") or []:
+            seen = account.contact(contact)
+            out[contact] = base64.b64encode(seen["mldsa_public"]).decode()                 if seen and seen.get("mldsa_public") else None
+        return {"vaults": vaults_of(account), "mldsa": out}
     if name == "wrap_kind_held":       # {who, name}: what that PC holds for the vault: "pq" or "classic"
         device("pc-" + body["who"])
         who = PCS[body["who"]]

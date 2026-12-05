@@ -238,6 +238,16 @@ v["strength"] = [[pw, *password_generator.estimate_strength(pw)] for pw in [
 sys.path.insert(0, os.path.join(sys.argv[1], "tests", "fixtures"))
 import make_pq_vectors                                         # noqa: E402
 v.update(make_pq_vectors.groups())
+# ... and where the PC keeps them (step 2a on: pq_key_sigs), the PC's very
+# bytes, so this port is held to exactly what the PC's tests are.
+with open(os.path.join(sys.argv[1], "tests", "fixtures", "pq-vectors.json"), encoding="utf-8") as f:
+    v.update({k: g for k, g in json.load(f).items() if k != "source"})
+# The groups this file already holds stay byte for byte as they are (their
+# random parts would otherwise change on every run); missing ones are added.
+# Delete the file to make every group anew.
+if os.path.exists(OUT):
+    with open(OUT, encoding="utf-8") as f:
+        v.update(json.load(f))
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 with open(OUT, "w", encoding="utf-8", newline="\n") as f:
