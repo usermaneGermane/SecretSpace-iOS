@@ -63,6 +63,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Xcode and the iOS SDK in use
         run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+      - name: Post-quantum on Apple's own CryptoKit (ML-KEM-768, ML-DSA-65), held to the PC's vectors
+        # Linux runs these through swift-crypto/BoringSSL; here CryptoKit itself
+        # (macOS 26 = the iOS 26 APIs) must give the PC's seeds, keys and wraps.
+        run: swift test -j 2 --filter PqCryptoTests
       - name: The app and the AutoFill extension, built for iOS
         run: |
           for scheme in SecretSpace SecretSpaceAutoFill; do
