@@ -143,13 +143,21 @@ final class PinnedTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 /// Elsewhere (Linux, where the tests run) FoundationNetworking has no trust
 /// delegate and no way to give it a certificate, so the request goes through
 /// libcurl itself (CCurlShim) with the file as its only CA.
-public final class AccountServer {
+///
+/// Open, so a test can stand in for an older server (one without "pq1", or
+/// one that answers /members without "wrap"), as the PC's tests monkeypatch.
+open class AccountServer {
     public static let API_VERSION = 2
     public static let FEATURE_VAULTS = "vaults"
     public static let FEATURE_SHARING = "sharing"
     public static let FEATURE_RECOVERY = "recovery"
     public static let FEATURE_SIGNED_KEYS = "signed-keys"
     public static let FEATURE_FORMAT_2 = "format-2"
+    /// A server that keeps accounts' post-quantum keys and hybrid wrapped keys
+    /// (DESIGN-PQC.md step 1: SecretSpace Server 2.6.0 Linux / 2.5.0 Windows).
+    public static let FEATURE_PQ = "pq1"
+    public static let PQ_TOO_OLD = "This server cannot keep post-quantum keys yet: it needs SecretSpace Server 2.6.0 " +
+        "(Linux) / 2.5.0 (Windows) or newer. Post-quantum protection stays off."
     public static let MIN_SERVER = "2.1.0"
     public static let CLIENT_HEADER = "X-SecretSpace-Client"
 
@@ -365,7 +373,7 @@ public final class AccountServer {
         }
     }
 
-    public func health() throws -> JSON { try request("GET", "/health") }
+    open func health() throws -> JSON { try request("GET", "/health") }
 
     public func checkApi() throws {
         let health = try health()
@@ -393,6 +401,7 @@ public final class AccountServer {
     public func hasSharing() throws -> Bool { try has(Self.FEATURE_SHARING) }
     public func hasRecovery() throws -> Bool { try has(Self.FEATURE_RECOVERY) }
     public func hasSignedKeys() throws -> Bool { try has(Self.FEATURE_SIGNED_KEYS) }
+    public func hasPq() throws -> Bool { try has(Self.FEATURE_PQ) }
 
     static func obj(_ pairs: (String, String)...) -> JSON { .object(pairs.map { ($0.0, .string($0.1)) }) }
 
@@ -412,7 +421,7 @@ public final class AccountServer {
         token = ""
     }
 
-    public func me() throws -> JSON { try request("GET", "/v2/me") }
+    open func me() throws -> JSON { try request("GET", "/v2/me") }
 
     public func putKeyset(_ loginKey: Data, _ sealedKeyset: String) throws {
         try request("PUT", "/v2/me/keyset", Self.obj(("login_key", AccountCrypto.b64(loginKey)), ("keyset", sealedKeyset)))
@@ -420,6 +429,14 @@ public final class AccountServer {
 
     public func putSigningKey(_ signingKey: String) throws {
         try request("PUT", "/v2/me/signing-key", Self.obj(("signing_key", signingKey)))
+    }
+
+    /// The account's post-quantum public keys and their two signatures
+    /// (AccountCrypto.signPqKeys). Set once; the server refuses a replacement (409).
+    open func putPqKeys(_ fields: [String: String]) throws {
+        try request("PUT", "/v2/me/pq-keys", .object(["mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa"].map {
+            ($0, .string(fields[$0] ?? ""))
+        }))
     }
 
     public func putRecoveryProof(_ proof: Data) throws {
@@ -437,11 +454,11 @@ public final class AccountServer {
         try request("PUT", "/v2/me/recovery", Self.obj(("recovery", sealedRecovery)))
     }
 
-    public func publicKeys(_ username: String) throws -> JSON {
+    open func publicKeys(_ username: String) throws -> JSON {
         try request("GET", "/v2/accounts/" + Self.quote(username) + "/public-key")
     }
 
-    public func members(_ vaultId: String) throws -> JSON { try request("GET", "/v2/vaults/\(vaultId)/members") }
+    open func members(_ vaultId: String) throws -> JSON { try request("GET", "/v2/vaults/\(vaultId)/members") }
 
     public func putKeySig(_ vaultId: String, _ keySig: String) throws {
         try request("PUT", "/v2/vaults/\(vaultId)/key-sig", Self.obj(("key_sig", keySig)))

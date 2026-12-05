@@ -220,6 +220,33 @@ public final class OpenAccount {
         try AccountSync.sharing(account) { try AccountSync.listMembers(account, $0, vaultId) }
     }
 
+    /// The members, and whether to offer "Upgrade to post-quantum" (decision D2), in one session (sharing_ui._listing).
+    public func membersAndUpgrade(_ vaultId: String) throws -> (members: [AccountSync.Member], upgrade: Bool) {
+        try AccountSync.sharing(account) {
+            (try AccountSync.listMembers(account, $0, vaultId), try AccountSync.pqUpgradeOffered(account, $0, vaultId))
+        }
+    }
+
+    // ------------------------------------------------------------------ post-quantum protection (DESIGN-PQC.md, D1)
+    /// Settings -> Post-quantum protection: "off", "stored" (no server) or
+    /// "published"; a server without pq1, or an iPhone before iOS 26, throws.
+    @discardableResult
+    public func setPqProtection(_ on: Bool) throws -> String { try AccountSync.setPqProtection(account, on) }
+
+    /// The line under Settings -> Post-quantum protection (the PC's dialogs.pq_hint).
+    public func pqHint() -> String {
+        if !AccountCrypto.pqAvailable {
+            return "Needs iOS 26 or newer on this iPhone. Until then vault keys are protected the classic way."
+        }
+        if !account.pqEnabled {
+            return "Off. Turn it on once every device of this account is updated: an older SecretSpace cannot open " +
+                "vault keys protected this way."
+        }
+        if account.server == nil { return "On. Your keys are published when this account goes on a server." }
+        if account.pqPublished { return "On. New vault keys are protected against quantum computers." }
+        return "On. Your keys are published at the next sync."
+    }
+
     /// Someone's keys from the server, to compare their fingerprint before sharing or trusting them.
     public func lookUp(_ username: String) throws -> AccountSync.ContactKeys {
         try AccountSync.sharing(account) { try AccountSync.lookupContact(account, $0, Py.strip(username)) }

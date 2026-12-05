@@ -16,6 +16,7 @@ of what the iPhone core wrote.
    nothing left to merge, and the vault the phone made reaches alice's PC.
 """
 
+import base64
 import copy
 import datetime
 import ipaddress
@@ -32,7 +33,7 @@ TOKEN = "lab-token-that-is-long-enough"
 PW = "lab pass – ünïcode ✓"
 CAROL_PW = "carol's pass"
 PCS = {}                     # name -> that account, open on its PC
-SERVER = {}                  # url, ca_file: for a PC that signs in
+SERVER = {}                  # url, ca_file: for a PC that signs in; store: its folder
 
 split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
 PC = os.path.abspath(sys.argv[1])
@@ -242,6 +243,35 @@ def pc_action(name, body):
         who = PCS[body["who"]]
         listed = with_server(who, lambda s: s.members(vault_named(who, body["name"])))
         return {"members": sorted(m["username"] for m in listed.get("members") or [])}
+    if name == "new_account":          # {who}: an account made on a PC, on the server (PqSyncTests)
+        device("pc-" + body["who"])
+        password = body["who"] + "'s pass"
+        made = accounts.prepare_account(body["who"], password)
+        account = made.save()
+        assert account_sync.connect(account, SERVER["url"], SERVER["ca_file"], TOKEN) == "created"
+        sync_all(account)
+        PCS[body["who"]] = account
+        return {"username": body["who"], "password": password, "secret_key_text": made.secret_key_text,
+                "fingerprint": account.fingerprint}
+    if name == "pq_on":                # {who}: Settings -> Post-quantum protection on a PC
+        device("pc-" + body["who"])
+        who = PCS[body["who"]]
+        return {"outcome": account_sync.set_pq_protection(who, True),
+                "mlkem_public": base64.b64encode(account_crypto.mlkem_public_of(who.keyset)).decode(),
+                "mldsa_public": base64.b64encode(account_crypto.mldsa_public_of(who.keyset)).decode()}
+    if name == "wraps":                # {vault}: each member's stored wrapped key, as [first byte, length]
+        found = secretspace_server.AccountStore(SERVER["store"])._members_path(body["vault"])
+        with open(found, encoding="utf-8") as f:
+            members = json.load(f)["members"]
+        out = {}
+        for who, m in members.items():
+            raw = base64.b64decode(m["wrapped_key"])
+            out[who] = [raw[0], len(raw)]
+        return {"wraps": out}
+    if name == "wrap_kind_held":       # {who, name}: what that PC holds for the vault: "pq" or "classic"
+        device("pc-" + body["who"])
+        who = PCS[body["who"]]
+        return {"kind": account_crypto.wrap_kind(who.vault_record(vault_named(who, body["name"]))["wrapped_key"])}
     if name == "describe":             # {lines, server_lines}: the PC's sentences for them
         sharing_ui = gui_free("sharing_ui")                 # late: it brings the GUI toolkit
         return {"lines": [changelog.describe(line) for line in body.get("lines") or []],
@@ -348,7 +378,7 @@ def main():
     cert, key = certificate(LAB, "server")
     other, _ = certificate(LAB, "impostor")
     httpd, url = start_server(cert, key)
-    SERVER.update(url=url, ca_file=cert)
+    SERVER.update(url=url, ca_file=cert, store=httpd.store.root)
 
     device("pc-alice")
     made = accounts.prepare_account("alice", PW)

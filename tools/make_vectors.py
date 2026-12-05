@@ -234,6 +234,11 @@ v["strength"] = [[pw, *password_generator.estimate_strength(pw)] for pw in [
     "correct horse battery staple", "Tr0ub4dor&3", "x7$Kp!2qLm#9vR@w", "ünïcödé-pässwörd-✓",
     "123456789", "zxcvbnm", "Summer2026!", "aB3$aB3$aB3$aB3$", "tEmP", "kq8Zr2Wx9Lp4Nv7T"]]
 
+# -- post-quantum (DESIGN-PQC.md): the PC's own groups, the ones every port is held to
+sys.path.insert(0, os.path.join(sys.argv[1], "tests", "fixtures"))
+import make_pq_vectors                                         # noqa: E402
+v.update(make_pq_vectors.groups())
+
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 with open(OUT, "w", encoding="utf-8", newline="\n") as f:
     json.dump(v, f, indent=1, ensure_ascii=False)

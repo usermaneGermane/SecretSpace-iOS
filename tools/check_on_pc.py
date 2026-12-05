@@ -2,7 +2,7 @@
 Open what the Swift port made, with the PC client's own code.
 
     swift test                       # writes build/made-on-iphone.json
-    py -3 tools/check_on_pc.py <SecretSpace-Client-Windows>/sourceFiles [made-on-iphone.json]
+    py -3 tools/check_on_pc.py <SecretSpace-Client-Windows>/sourceFiles [made-on-iphone.json [iphone-pq-made.json]]
 """
 import base64
 import json
@@ -29,6 +29,50 @@ checks = {
     "recovery copy opens": ac.recover_account(made["username"], made["phrase"], made["sealed_recovery"]) == keyset,
     "signature checks": ac.verify(ac.signing_key_of(keyset), b"hello", made["signature"]),
 }
+
+# -- post-quantum (DESIGN-PQC.md §7): keys, signatures and hybrid wraps made on the iPhone's core
+from cryptography.hazmat.primitives.asymmetric import mldsa                  # noqa: E402
+
+pq_path = sys.argv[3] if len(sys.argv) > 3 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "build", "iphone-pq-made.json")
+pq_made = json.load(open(pq_path, encoding="utf-8"))
+for n, a in enumerate(pq_made["accounts"]):
+    ks, user, fields = a["keyset"], a["username"], a["fields"]
+    seeds = ac.pq_seeds(ks)
+    checks[f"pq {n}: same seeds"] = (base64.b64encode(seeds[0]).decode(),
+                                     base64.b64encode(seeds[1]).decode()) == (a["mlkem_seed"], a["mldsa_seed"])
+    pc_fields = ac.sign_pq_keys(ks, user)
+    checks[f"pq {n}: same public keys"] = (pc_fields["mlkem_public"], pc_fields["mldsa_public"]) ==         (fields["mlkem_public"], fields["mldsa_public"])
+    # Ed25519 off Apple platforms is deterministic (where the tests run); CryptoKit's adds randomness.
+    checks[f"pq {n}: Ed25519 pq_sig holds"] = ac.verify(ac.signing_key_of(ks), ac.pq_keys_message(
+        user, base64.b64decode(fields["mlkem_public"]), base64.b64decode(fields["mldsa_public"])), fields["pq_sig"])
+    try:
+        got = ac.verify_pq_keys(ac.signing_key_of(ks), user, fields)
+        checks[f"pq {n}: both signatures check (verify_pq_keys)"] = got == (ac.mlkem_public_of(ks), ac.mldsa_public_of(ks))
+    except ac.CryptoError as e:
+        checks[f"pq {n}: both signatures check (verify_pq_keys): {e}"] = False
+    forged = bytearray(base64.b64decode(fields["pq_sig_mldsa"]))
+    forged[100] ^= 1
+    try:
+        ac.verify_pq_keys(ac.signing_key_of(ks), user, dict(fields, pq_sig_mldsa=base64.b64encode(bytes(forged)).decode()))
+        checks[f"pq {n}: a changed ML-DSA signature is refused"] = False
+    except ac.CryptoError:
+        checks[f"pq {n}: a changed ML-DSA signature is refused"] = True
+    public = mldsa.MLDSA65PublicKey.from_public_bytes(base64.b64decode(fields["mldsa_public"]))
+    try:
+        public.verify(base64.b64decode(a["mldsa_hello"]), b"hello")
+        checks[f"pq {n}: ML-DSA signature of hello"] = True
+    except Exception:
+        checks[f"pq {n}: ML-DSA signature of hello"] = False
+    for m, w in enumerate(a["wraps"]):
+        raw = base64.b64decode(w["wrapped"])
+        checks[f"pq {n}.{m}: hybrid wrap (version 3, 1181 bytes) opens"] =             raw[0] == 3 and len(raw) == 1181 and ac.wrap_kind(w["wrapped"]) == "pq" and             ac.unwrap_key(ks, w["wrapped"], base64.b64decode(w["vault_id"]), user) == base64.b64decode(w["vault_key"])
+        try:
+            ac.unwrap_key(ks, w["wrapped"], base64.b64decode(w["vault_id"]), user + "x")
+            checks[f"pq {n}.{m}: not for another member"] = False
+        except ac.CryptoError:
+            checks[f"pq {n}.{m}: not for another member"] = True
+
 for name, ok in checks.items():
     print(("PASS " if ok else "FAIL ") + name)
 print(f"{sum(checks.values())}/{len(checks)} passed")

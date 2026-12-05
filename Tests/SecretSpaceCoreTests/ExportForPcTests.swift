@@ -40,4 +40,41 @@ final class ExportForPcTests: XCTestCase {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(out.dumps().utf8).write(to: target)
     }
+
+    /// Post-quantum (DESIGN-PQC.md §7): the PQ keys, their two signatures and
+    /// hybrid wraps made HERE, for the PC's code to check and open
+    /// (tools/check_on_pc.py). Written to build/iphone-pq-made.json (or to
+    /// $SECRETSPACE_PQ_EXPORT).
+    func testExportPostQuantum() throws {
+        guard ac.pqAvailable else { throw XCTSkip("no ML-KEM / ML-DSA before iOS 26 / macOS 26") }
+        var accounts: [JSON] = []
+        for user in ["alex", "Mária", "ﬁancé"] {
+            let keyset = ac.newKeyset()
+            let (kem, dsa) = try ac.pqSeeds(keyset)
+            let fields = try ac.signPqKeys(keyset, user)
+            var wraps: [JSON] = []
+            for _ in 0..<2 {
+                let id = ac.newVaultId(), key = ac.newVaultKey()
+                wraps.append(.object([
+                    ("vault_id", .string(ac.b64(id))), ("vault_key", .string(ac.b64(key))),
+                    ("wrapped", .string(try ac.wrapKeyPq(recipientPublic: try ac.publicKeyOf(keyset),
+                                                         recipientMlkemPublic: try ac.mlkemPublicOf(keyset),
+                                                         vaultKey: key, vaultId: id, member: user))),
+                ]))
+            }
+            accounts.append(.object([
+                ("username", .string(user)), ("keyset", JSON(keyset)),
+                ("mlkem_seed", .string(ac.b64(kem))), ("mldsa_seed", .string(ac.b64(dsa))),
+                ("fields", .object(["mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa"].map { ($0, .string(fields[$0]!)) })),
+                ("wraps", .array(wraps)),
+                ("mldsa_hello", .string(ac.b64(try ac.mldsaSign(keyset, Data("hello".utf8))))),
+            ]))
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let target = ProcessInfo.processInfo.environment["SECRETSPACE_PQ_EXPORT"].map { URL(fileURLWithPath: $0) }
+            ?? repo.appendingPathComponent("build/iphone-pq-made.json")
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(JSON.object([("accounts", .array(accounts))]).dumps().utf8).write(to: target)
+    }
 }

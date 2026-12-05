@@ -374,15 +374,23 @@ public enum AccountCrypto {
                    (try gcmSeal(key: key, nonce: nonce, plain: vaultKey, aad: wrapContext(vaultId, member, fmt))))
     }
 
-    /// Which format a wrapped key is in (by its first byte).
+    /// Which format a wrapped key is in (by its first byte). A hybrid wrap (version 3) is only ever the current one.
     public static func wrapFormat(_ wrapped: String) throws -> Format {
         let raw = try unb64(wrapped, "shared vault key")
+        if raw.first == WRAP_VERSION_PQ { return NOW }
         return FORMATS.first { raw.first == $0.wrapVersion } ?? OLD
+    }
+
+    /// "pq" for a hybrid (X25519 + ML-KEM-768) wrap, else "classic".
+    public static func wrapKind(_ wrapped: String) -> String {
+        guard let raw = try? unb64(wrapped, "shared vault key") else { return "classic" }
+        return raw.first == WRAP_VERSION_PQ ? "pq" : "classic"
     }
 
     public static func unwrapKey(_ keyset: Keyset, wrapped: String, vaultId: Data, member: String) throws -> Data {
         let raw = try unb64(wrapped, "shared vault key")
-        guard raw.count == 1 + 32 + NONCE_LEN + KEY_LEN + TAG_LEN,
+        if raw.first == WRAP_VERSION_PQ { return try unwrapKeyPq(keyset, raw, vaultId, member) }
+        guard raw.count == WRAPPED_CLASSIC_LEN,
               let fmt = FORMATS.first(where: { raw.first == $0.wrapVersion }) else {
             throw CryptoError("A shared vault key is damaged or from a newer SecretSpace.")
         }
@@ -397,6 +405,193 @@ public enum AccountCrypto {
         }
         let key = hkdf(shared, salt: ephPub + priv.publicKey.rawRepresentation, info: fmt.label("wrap key"))
         guard let out = gcmOpen(key: key, nonce: nonce, sealed: ct, aad: wrapContext(vaultId, member, fmt)) else {
+            throw CryptoError("This shared vault key was not made for this account and vault.")
+        }
+        return out
+    }
+
+    // ------------------------------------------------------------------ post-quantum (DESIGN-PQC.md)
+    // The account's ML-KEM-768 / ML-DSA-65 keys and the hybrid wrap (version 3).
+    // On an iPhone they are CryptoKit's (iOS 26 or newer); elsewhere (the
+    // tests on Linux) swift-crypto's, the same API over BoringSSL.
+
+    /// Wrap version of a hybrid X25519 + ML-KEM-768 wrap (current format only).
+    public static let WRAP_VERSION_PQ: UInt8 = 3
+    public static let WRAPPED_CLASSIC_LEN = 1 + 32 + 12 + 32 + 16                       // 93
+    public static let MLKEM_PUBLIC_LEN = 1184
+    public static let MLKEM_CT_LEN = 1088
+    public static let MLDSA_PUBLIC_LEN = 1952
+    public static let MLDSA_SIG_LEN = 3309
+    public static let ED25519_SIG_LEN = 64
+    public static let WRAPPED_PQ_LEN = 1 + 32 + 1088 + 12 + 32 + 16                     // 1181
+
+    /// Said where the phone's iOS has no ML-KEM / ML-DSA (before iOS 26).
+    public static let PQ_NEEDS_IOS = "Post-quantum protection needs iOS 26 or newer on this iPhone."
+
+    /// Can this device compute post-quantum keys (iOS 26 or newer; always off Apple platforms)?
+    public static var pqAvailable: Bool {
+        if #available(iOS 26, macOS 26, *) { return true }
+        return false
+    }
+
+    /// (ML-KEM-768 seed d||z, 64 bytes; ML-DSA-65 seed xi, 32 bytes), derived
+    /// from the keyset's personal vault key -- so every device of the account
+    /// has the same post-quantum keys without the keyset changing (DESIGN-PQC.md §3).
+    public static func pqSeeds(_ keyset: Keyset) throws -> (mlkem: Data, mldsa: Data) {
+        let pvk = try unb64(keyset["personal_vault_key"], "vault key")
+        let salt = NOW.label("pq seed")
+        return (hkdf(pvk, salt: salt, info: NOW.label("ml-kem-768"), length: 64),
+                hkdf(pvk, salt: salt, info: NOW.label("ml-dsa-65"), length: 32))
+    }
+
+    @available(iOS 26, macOS 26, *)
+    static func mlkemPrivate(_ keyset: Keyset) throws -> MLKEM768.PrivateKey {
+        do { return try MLKEM768.PrivateKey(seedRepresentation: try pqSeeds(keyset).mlkem, publicKey: nil) } catch let e as CryptoError {
+            throw e
+        } catch {
+            throw CryptoError("The account's post-quantum key cannot be made.")
+        }
+    }
+
+    @available(iOS 26, macOS 26, *)
+    static func mldsaPrivate(_ keyset: Keyset) throws -> MLDSA65.PrivateKey {
+        do { return try MLDSA65.PrivateKey(seedRepresentation: try pqSeeds(keyset).mldsa, publicKey: nil) } catch let e as CryptoError {
+            throw e
+        } catch {
+            throw CryptoError("The account's post-quantum signing key cannot be made.")
+        }
+    }
+
+    /// The account's ML-KEM-768 public key (1184 bytes).
+    public static func mlkemPublicOf(_ keyset: Keyset) throws -> Data {
+        guard #available(iOS 26, macOS 26, *) else { throw CryptoError(PQ_NEEDS_IOS) }
+        return try mlkemPrivate(keyset).publicKey.rawRepresentation
+    }
+
+    /// The account's ML-DSA-65 public key (1952 bytes).
+    public static func mldsaPublicOf(_ keyset: Keyset) throws -> Data {
+        guard #available(iOS 26, macOS 26, *) else { throw CryptoError(PQ_NEEDS_IOS) }
+        return try mldsaPrivate(keyset).publicKey.rawRepresentation
+    }
+
+    /// What both signatures on an account's PQ keys cover.
+    public static func pqKeysMessage(_ username: String, _ mlkemPublic: Data, _ mldsaPublic: Data) -> Data {
+        NOW.label("pq keys|") + nfkc(username) + mlkemPublic + mldsaPublic
+    }
+
+    /// ML-DSA-65 (pure, empty context, hedged with fresh randomness, as the PC's `cryptography` signs).
+    public static func mldsaSign(_ keyset: Keyset, _ message: Data) throws -> Data {
+        guard #available(iOS 26, macOS 26, *) else { throw CryptoError(PQ_NEEDS_IOS) }
+        do { return try mldsaPrivate(keyset).signature(for: message) } catch let e as CryptoError {
+            throw e
+        } catch {
+            throw CryptoError("The post-quantum signature could not be made.")
+        }
+    }
+
+    /// Never throws; false where the device has no ML-DSA.
+    public static func mldsaVerify(_ publicKey: Data, _ message: Data, _ signature: Data) -> Bool {
+        guard #available(iOS 26, macOS 26, *) else { return false }
+        guard publicKey.count == MLDSA_PUBLIC_LEN, signature.count == MLDSA_SIG_LEN,
+              let key = try? MLDSA65.PublicKey(rawRepresentation: publicKey) else { return false }
+        return key.isValidSignature(signature, for: message)
+    }
+
+    /// The body of PUT /v2/me/pq-keys: both public keys, vouched for by the
+    /// account's Ed25519 signing key (`pq_sig`) and by the new ML-DSA key
+    /// itself (`pq_sig_mldsa`, proof of possession).
+    public static func signPqKeys(_ keyset: Keyset, _ username: String) throws -> [String: String] {
+        let mlkemPub = try mlkemPublicOf(keyset)
+        let mldsaPub = try mldsaPublicOf(keyset)
+        let message = pqKeysMessage(username, mlkemPub, mldsaPub)
+        return ["mlkem_public": b64(mlkemPub), "mldsa_public": b64(mldsaPub),
+                "pq_sig": try sign(keyset, message), "pq_sig_mldsa": b64(try mldsaSign(keyset, message))]
+    }
+
+    /// (ML-KEM public, ML-DSA public) from another account's published
+    /// fields, or CryptoError. Both signatures must hold: Ed25519 by
+    /// `signingKey` (the account's key this device already has) and ML-DSA-65
+    /// by the published ML-DSA key.
+    public static func verifyPqKeys(_ signingKey: Data, _ username: String,
+                                    _ fields: [String: String]) throws -> (mlkem: Data, mldsa: Data) {
+        guard pqAvailable else { throw CryptoError(PQ_NEEDS_IOS) }
+        var decoded: [Data] = []
+        for name in ["mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa"] {
+            guard let raw = Data(base64Encoded: fields[name] ?? "") else {
+                throw CryptoError("The post-quantum keys are damaged.")
+            }
+            decoded.append(raw)
+        }
+        let (mlkemPub, mldsaPub, sig, sigMldsa) = (decoded[0], decoded[1], decoded[2], decoded[3])
+        guard mlkemPub.count == MLKEM_PUBLIC_LEN, mldsaPub.count == MLDSA_PUBLIC_LEN,
+              sig.count == ED25519_SIG_LEN, sigMldsa.count == MLDSA_SIG_LEN else {
+            throw CryptoError("The post-quantum keys have the wrong length.")
+        }
+        let message = pqKeysMessage(username, mlkemPub, mldsaPub)
+        if !verify(signingKey: signingKey, message: message, signature: b64(sig)) {
+            throw CryptoError("The post-quantum keys are not signed by the account's signing key.")
+        }
+        if !mldsaVerify(mldsaPub, message, sigMldsa) {
+            throw CryptoError("The post-quantum keys' ML-DSA signature does not hold.")
+        }
+        return (mlkemPub, mldsaPub)
+    }
+
+    static func pqWrapKey(ssK: Data, ssX: Data, ephPub: Data, ct: Data, xPub: Data, mlkemPub: Data) -> Data {
+        hkdf(ssK + ssX, salt: ephPub + ct + xPub + sha256(mlkemPub), info: NOW.label("wrap key pq"))
+    }
+
+    /// `vaultKey` sealed with a hybrid X25519 + ML-KEM-768 wrap (version 3,
+    /// 1181 bytes): it stays secret while either algorithm stands. Only in the
+    /// current format; the wrap context (vault id + member) is the classic one.
+    public static func wrapKeyPq(recipientPublic: Data, recipientMlkemPublic: Data, vaultKey: Data, vaultId: Data,
+                                 member: String, fmt: Format = NOW) throws -> String {
+        if fmt != NOW { throw ValueError("A post-quantum wrap is only written in the current format.") }
+        guard #available(iOS 26, macOS 26, *) else { throw CryptoError(PQ_NEEDS_IOS) }
+        guard recipientMlkemPublic.count == MLKEM_PUBLIC_LEN, recipientPublic.count == 32 else {
+            throw CryptoError("The member's keys have the wrong length.")
+        }
+        let ephemeral = Curve25519.KeyAgreement.PrivateKey()
+        let ephPub = ephemeral.publicKey.rawRepresentation
+        let ssX: Data, ssK: Data, ct: Data
+        do {
+            ssX = try x25519(ephemeral, recipientPublic)
+            let encapsulated = try MLKEM768.PublicKey(rawRepresentation: recipientMlkemPublic).encapsulate()
+            ssK = encapsulated.sharedSecret.withUnsafeBytes { Data($0) }
+            ct = encapsulated.encapsulated
+        } catch {
+            throw CryptoError("The member's keys cannot be used.")
+        }
+        let key = pqWrapKey(ssK: ssK, ssX: ssX, ephPub: ephPub, ct: ct, xPub: recipientPublic, mlkemPub: recipientMlkemPublic)
+        let nonce = randomBytes(NONCE_LEN)
+        return b64(Data([WRAP_VERSION_PQ]) + ephPub + ct + nonce +
+                   (try gcmSeal(key: key, nonce: nonce, plain: vaultKey, aad: wrapContext(vaultId, member, NOW))))
+    }
+
+    static func unwrapKeyPq(_ keyset: Keyset, _ raw: Data, _ vaultId: Data, _ member: String) throws -> Data {
+        guard raw.count == WRAPPED_PQ_LEN else {
+            throw CryptoError("A shared vault key is damaged or from a newer SecretSpace.")
+        }
+        guard #available(iOS 26, macOS 26, *) else {
+            throw CryptoError("This vault's key is protected post-quantum, which needs iOS 26 or newer on this iPhone.")
+        }
+        let bytes = [UInt8](raw)
+        let ephPub = Data(bytes[1..<33])
+        let ct = Data(bytes[33..<(33 + MLKEM_CT_LEN)])
+        let nonce = Data(bytes[(33 + MLKEM_CT_LEN)..<(33 + MLKEM_CT_LEN + NONCE_LEN)])
+        let sealed = Data(bytes[(33 + MLKEM_CT_LEN + NONCE_LEN)...])
+        let priv = try x25519Private(keyset)
+        let kem = try mlkemPrivate(keyset)
+        let ssX: Data, ssK: Data
+        do {
+            ssX = try x25519(priv, ephPub)
+            ssK = try kem.decapsulate(ct).withUnsafeBytes { Data($0) }
+        } catch {
+            throw CryptoError("A shared vault key is damaged.")
+        }
+        let key = pqWrapKey(ssK: ssK, ssX: ssX, ephPub: ephPub, ct: ct, xPub: priv.publicKey.rawRepresentation,
+                            mlkemPub: kem.publicKey.rawRepresentation)
+        guard let out = gcmOpen(key: key, nonce: nonce, sealed: sealed, aad: wrapContext(vaultId, member, NOW)) else {
             throw CryptoError("This shared vault key was not made for this account and vault.")
         }
         return out
