@@ -537,6 +537,23 @@ public enum AccountCrypto {
         return (mlkemPub, mldsaPub)
     }
 
+    /// ML-DSA-65 signature (3309 bytes, base64) by the account's PQ key --
+    /// step 2a: `key_sig_pq` next to the Ed25519 `key_sig`. ML-DSA signing is
+    /// randomised, so two signatures over one message differ; both verify.
+    /// Before iOS 26 it throws PQ_NEEDS_IOS.
+    public static func signPq(_ keyset: Keyset, _ message: Data) throws -> String {
+        b64(try mldsaSign(keyset, message))
+    }
+
+    /// Did the owner of `mldsaPublic` (ML-DSA-65) sign `message`? Never
+    /// throws: junk, a wrong length or an empty signature is simply no (and
+    /// so is everything before iOS 26 -- callers say why first).
+    public static func verifyPq(_ mldsaPublic: Data, _ message: Data, _ signature: String) -> Bool {
+        guard let raw = Data(base64Encoded: signature) else { return false }
+        return raw.count == MLDSA_SIG_LEN && mldsaPublic.count == MLDSA_PUBLIC_LEN &&
+            mldsaVerify(mldsaPublic, message, raw)
+    }
+
     static func pqWrapKey(ssK: Data, ssX: Data, ephPub: Data, ct: Data, xPub: Data, mlkemPub: Data) -> Data {
         hkdf(ssK + ssX, salt: ephPub + ct + xPub + sha256(mlkemPub), info: NOW.label("wrap key pq"))
     }

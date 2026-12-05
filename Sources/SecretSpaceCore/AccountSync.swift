@@ -20,14 +20,51 @@ public enum AccountSync {
         try AccountCrypto.sign(account.keyset, try keyMessage(vaultHex, generation, member, wrappedKey, account.username))
     }
 
+    /// Does this device add `key_sig_pq` to the keys it signs (step 2a)? Its
+    /// own PQ protection is ready (switch on, keys on the server, iOS 26) and
+    /// the server keeps the field (pq2).
+    public static func signsPq(_ account: Account, _ server: AccountServer) throws -> Bool {
+        try account.pqReady && server.hasPq2()
+    }
+
+    /// The ML-DSA-65 signature over the SAME key message as `signKey`, or ""
+    /// when this device does not write one (`signsPq`).
+    public static func signKeyPq(_ account: Account, _ server: AccountServer, _ vaultHex: String, _ generation: Int,
+                                 _ member: String, _ wrappedKey: String) throws -> String {
+        if try !signsPq(account, server) { return "" }
+        return try AccountCrypto.signPq(account.keyset, try keyMessage(vaultHex, generation, member, wrappedKey,
+                                                                       account.username))
+    }
+
+    /// The signer's checked ML-DSA key for a `key_sig_pq`, or nil; and the
+    /// contact keys to remember once the vault key is taken, or nil.
+    static func signerMldsa(_ account: Account, _ server: AccountServer, _ signer: String, _ seen: Account.Contact?,
+                            _ looked: ContactKeys?) throws -> (Data?, ContactKeys?) {
+        if signer == account.username { return (try AccountCrypto.mldsaPublicOf(account.keyset), nil) }
+        if let looked { return (looked.mldsaPublic, nil) }                 // first sight: just looked up
+        if let known = seen?.mldsaPublic { return (known, nil) }
+        // Known before they turned post-quantum on: their PQ keys now, checked against the signing key this
+        // device already has (as in step 1).
+        let keys = try lookupContact(account, server, signer)
+        guard keys.status == "known", let mldsa = keys.mldsaPublic else { return (nil, nil) }
+        return (mldsa, keys)
+    }
+
     /// Take the vault key the server lists (`there`, one vault of /v2/me)
     /// or raise KeyNotTrusted. Returns who signed it. For a vault this
     /// device does not have yet (`heldFrom` nil) the signer may be anyone,
     /// remembered on first sight; for one it has, the signer must be whoever
     /// signed the key held now, or someone whose fingerprint was compared.
+    ///
+    /// Post-quantum (DESIGN-PQC.md step 2a): when the key also carries
+    /// `key_sig_pq`, it must verify with the signer's checked ML-DSA key too,
+    /// or the key is refused -- also on an iPhone before iOS 26, which cannot
+    /// check it (as the PC refuses where ML-DSA is missing). Without one,
+    /// Ed25519 alone is taken (keys signed before the signer turned
+    /// post-quantum on). `pqAvailable` is there for the tests.
     @discardableResult
     public static func checkKey(_ account: Account, _ server: AccountServer, _ there: JSON, _ name: String,
-                                heldFrom: String? = nil) throws -> String {
+                                heldFrom: String? = nil, pqAvailable: Bool = AccountCrypto.pqAvailable) throws -> String {
         let signer = there.text("key_signer") ?? ""
         let sig = there.text("key_sig") ?? ""
         let wrapped = there.text("wrapped_key") ?? ""
@@ -36,17 +73,27 @@ public enum AccountSync {
                                 "by an older SecretSpace). Sync once from a device that already has this vault, or ask " +
                                 "its owner to change the vault's key (Members \u{2192} Change key). Nothing was changed.")
         }
+        let pqSig = there.text("key_sig_pq") ?? ""
+        if !pqSig.isEmpty && !pqAvailable {
+            throw KeyNotTrusted("The key the server offers for the vault \u{201C}\(name)\u{201D} carries a post-quantum " +
+                                "signature by \u{201C}\(signer)\u{201D}, which needs iOS 26 or newer to check. Update " +
+                                "this iPhone to iOS 26, then sync again. Nothing was changed, and nothing of this vault " +
+                                "was sent.")
+        }
+        var seen: Account.Contact? = nil
+        var looked: ContactKeys? = nil
         let key: Data
         if signer == account.username {
             key = try AccountCrypto.signingKeyOf(account.keyset)
         } else {
-            let seen = account.contact(signer)
+            seen = account.contact(signer)
             let newVault = heldFrom == nil
             if let seen, newVault || seen.verified || signer == heldFrom {
                 key = seen.signingKey
             } else if seen == nil && newVault {
+                // Remembered only once the key checks out (below).
                 let keys = try lookupContact(account, server, signer)
-                try trustContact(account, keys, false)
+                looked = keys
                 key = keys.signingKey
             } else {
                 throw KeyNotTrusted("The server offers a new key for the vault \u{201C}\(name)\u{201D}, signed by " +
@@ -67,7 +114,85 @@ public enum AccountSync {
                                 "\u{201C}\(signer)\u{201D} as it claims. Nothing was changed, and nothing of this vault was " +
                                 "sent. If this keeps happening, do not trust this server with that vault.")
         }
+        var noted: ContactKeys? = nil
+        if !pqSig.isEmpty {
+            let (mldsa, toNote) = try signerMldsa(account, server, signer, seen, looked)
+            noted = toNote
+            guard let mldsa else {
+                throw KeyNotTrusted("The key the server offers for the vault \u{201C}\(name)\u{201D} carries a " +
+                                    "post-quantum signature by \u{201C}\(signer)\u{201D}, but this phone cannot check " +
+                                    "\(signer)'s post-quantum keys. Nothing was changed, and nothing of this vault was sent.")
+            }
+            if !AccountCrypto.verifyPq(mldsa, message, pqSig) {
+                throw KeyNotTrusted("The post-quantum signature on the key the server offers for the vault " +
+                                    "\u{201C}\(name)\u{201D} is not by \u{201C}\(signer)\u{201D} as it claims. Nothing " +
+                                    "was changed, and nothing of this vault was sent. If this keeps happening, do not " +
+                                    "trust this server with that vault.")
+            }
+        }
+        if let looked { try trustContact(account, looked, false) }
+        if let noted { try notePqKeys(account, noted) }
         return signer
+    }
+
+    /// Step 2a back-fill: the copies of a vault key that this account signed
+    /// with Ed25519 before its PQ protection was ready get their `key_sig_pq`
+    /// now, so existing vaults gain it without a new key.
+    ///
+    /// - Its own copy (`there`, from /v2/me).
+    /// - Other members' copies it signed (an owner who shared or changed the
+    ///   key): a server with pq2 hands each such copy back to its signer in
+    ///   /members (`signed`), and to nobody else.
+    ///
+    /// Only what was just recomputed is signed: the key generation must be the
+    /// one this device holds, its own copy must be the key it holds, and the
+    /// Ed25519 signature on the server must be this account's over exactly the
+    /// recomputed key message -- a copy the server changed is never signed.
+    /// Returns whether any signature was sent.
+    @discardableResult
+    public static func backfillKeySigPq(_ account: Account, _ server: AccountServer, _ vaultId: String,
+                                        _ there: JSON) throws -> Bool {
+        if try !signsPq(account, server) { return false }
+        let record = account.vaultRecord(vaultId)
+        let held = record.int("key_generation") ?? 0
+        var sent = try backfillOne(account, server, vaultId, held, account.username, there,
+                                   there.text("key_signer") == account.username &&
+                                       (there.text("wrapped_key") ?? "") == record.text("wrapped_key") &&
+                                       (there.int("key_generation") ?? 0) == held)
+        if (there.int("members") ?? 1) < 2 { return sent }                 // nobody else holds a copy
+        let listing = try server.members(vaultId)
+        if (listing.int("key_generation") ?? 0) != held { return sent }    // changed meantime: next sync
+        for m in listing["members"]?.arrayValue ?? [] {
+            guard case .object = m else { continue }
+            let name = m.text("username") ?? ""
+            guard !name.isEmpty, name != account.username, let signed = m.obj("signed") else { continue }
+            sent = try backfillOne(account, server, vaultId, held, name, signed, true) || sent
+        }
+        return sent
+    }
+
+    /// Sign `member`'s copy (wrapped_key, key_sig, key_sig_pq) when it has no
+    /// PQ signature yet and its Ed25519 one is this account's over the key
+    /// message recomputed here.
+    static func backfillOne(_ account: Account, _ server: AccountServer, _ vaultId: String, _ generation: Int,
+                            _ member: String, _ copy: JSON, _ ours: Bool) throws -> Bool {
+        let wrapped = copy.text("wrapped_key") ?? ""
+        let keySig = copy.text("key_sig") ?? ""
+        if !ours || wrapped.isEmpty || keySig.isEmpty || !(copy.text("key_sig_pq") ?? "").isEmpty { return false }
+        let message: Data
+        do {
+            message = try keyMessage(vaultId, generation, member, wrapped, account.username)
+        } catch is CryptoError {
+            return false                                    // not a wrapped key this version knows
+        }
+        if !AccountCrypto.verify(signingKey: try AccountCrypto.signingKeyOf(account.keyset), message: message,
+                                 signature: keySig) { return false }
+        do {
+            try server.putKeySigPq(vaultId, member, try AccountCrypto.signPq(account.keyset, message))
+        } catch is SyncError {
+            return false                                    // another device was first: it is there
+        }
+        return true
     }
 
     public struct ContactKeys {
@@ -453,7 +578,9 @@ public enum AccountSync {
                 let wrapped = record.text("wrapped_key")!
                 do {
                     try server.createVault(vaultId, try file.sealedName(), wrapped,
-                                           try signKey(account, vaultId, file.generation, account.username, wrapped))
+                                           try signKey(account, vaultId, file.generation, account.username, wrapped),
+                                           try signKeyPq(account, server, vaultId, file.generation, account.username,
+                                                         wrapped))
                 } catch is Conflict409 {
                     // The server still has this vault, but not for this account: it was removed from it and its
                     // copy was put back (as SecretSpace before 0.13 allowed). A vault deleted on the server frees
@@ -495,12 +622,16 @@ public enum AccountSync {
                                     "this vault was sent.")
             } else if (there.text("key_sig") ?? "").isEmpty {
                 // signed meanwhile: nothing to add
-                _ = try? server.putKeySig(vaultId, try signKey(account, vaultId, held, account.username,
-                                                               record.text("wrapped_key")!))
+                let wrappedHeld = record.text("wrapped_key")!
+                _ = try? server.putKeySig(vaultId, try signKey(account, vaultId, held, account.username, wrappedHeld),
+                                          try signKeyPq(account, server, vaultId, held, account.username, wrappedHeld))
                 if (record.text("key_signer") ?? "").isEmpty {
                     try account.markVault(vaultId, ("key_signer", .string(account.username)))
                 }
             }
+            // A key this account signed before its PQ protection was ready gets its ML-DSA signature now
+            // (step 2a; one without key_sig gets none).
+            try backfillKeySigPq(account, server, vaultId, there)
             let role = there.text("role").flatMap { AccountStore.ROLES.contains($0) ? $0 : nil } ?? AccountStore.ROLE_OWNER
             if role != account.vaultRole(vaultId) {
                 try account.markVault(vaultId, ("role", .string(role)))
@@ -545,6 +676,7 @@ public enum AccountSync {
                 throw SyncError("The server lists a vault this account cannot open (\(messageOf(e))). Nothing was changed.")
             }
             try account.markVault(vaultId, ("key_signer", .string(signer)))
+            try backfillKeySigPq(account, server, vaultId, there)
             changes.added.append(file.name)
         }
         return changes
@@ -658,7 +790,8 @@ public enum AccountSync {
         if file.personal { throw SyncError("The personal vault cannot be shared; make another vault for that.") }
         let wrapped = try wrap(account, server, file.vaultKey, file.id, file.fmt, keys.username, keys)
         try server.putMember(vaultId, keys.username, role, wrappedKey: wrapped,
-                             keySig: try signKey(account, vaultId, file.generation, keys.username, wrapped))
+                             keySig: try signKey(account, vaultId, file.generation, keys.username, wrapped),
+                             keySigPq: try signKeyPq(account, server, vaultId, file.generation, keys.username, wrapped))
         try trustContact(account, keys, true)
         try noteWrapKinds(account, vaultId, [(keys.username, AccountCrypto.wrapKind(wrapped))])
         let count = try server.members(vaultId)["members"]?.arrayValue?.count ?? 1
@@ -760,7 +893,7 @@ public enum AccountSync {
             wrapped.append((name, try wrap(account, server, newKey, file.id, fmt, name, keys)))
         }
         let sigs = try wrapped.map { ($0.0, JSON.string(try signKey(account, vaultId, generation, $0.0, $0.1))) }
-        let body: JSON = .object([
+        var fields: [(String, JSON)] = [
             ("generation", .int(Int64(generation))),
             ("remove", .array(remove.map { .string($0) })),
             ("wrapped_keys", .object(wrapped.map { ($0.0, .string($0.1)) })),
@@ -771,8 +904,13 @@ public enum AccountSync {
                                                             data: Py.json(try Entries.validateVault(Py.deepCopyObj(merged))),
                                                             fmt: fmt))),
             ("revision", .int(Int64(sync.revision))),
-        ])
-        let view = try server.rotate(vaultId, body)
+        ]
+        if try signsPq(account, server) {
+            fields.append(("key_sigs_pq", .object(try wrapped.map {
+                ($0.0, JSON.string(try signKeyPq(account, server, vaultId, generation, $0.0, $0.1)))
+            })))
+        }
+        let view = try server.rotate(vaultId, .object(fields))
         // The server has it; now this phone. (Interrupted here, the next sync takes the key from the server.)
         try account.rekeyVault(vaultId, wrapped.first { $0.0 == account.username }!.1, generation)
         try account.markVault(vaultId, ("key_signer", .string(account.username)))

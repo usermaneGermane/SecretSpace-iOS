@@ -66,7 +66,7 @@ jobs:
       - name: Post-quantum on Apple's own CryptoKit (ML-KEM-768, ML-DSA-65), held to the PC's vectors
         # Linux runs these through swift-crypto/BoringSSL; here CryptoKit itself
         # (macOS 26 = the iOS 26 APIs) must give the PC's seeds, keys and wraps.
-        run: swift test -j 2 --filter PqCryptoTests
+        run: swift test -j 2 --filter 'PqCryptoTests|PqSign2Tests'
       - name: The app and the AutoFill extension, built for iOS
         run: |
           for scheme in SecretSpace SecretSpaceAutoFill; do
