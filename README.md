@@ -10,6 +10,36 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 0.2: post-quantum protection
+
+**Needs iOS 26 or newer** (Apple's ML-KEM and ML-DSA arrived in iOS 26; on
+older iOS the switch says so and stays off, and a vault key someone wrapped
+post-quantum cannot be opened there).
+
+Settings → **Post-quantum protection** (off by default): turning it on
+publishes your account's post-quantum keys to your server (it needs
+SecretSpace Server 2.6.0 Linux / 2.5.0 Windows or newer, which says `pq1`).
+From then on vault keys wrapped for you, and for every member who has such
+keys too, are wrapped with **X25519 and ML-KEM-768 together** (a "hybrid"
+wrap): they stay secret while either algorithm holds, so a copy of the
+server taken today cannot be opened later by a quantum computer. The keys
+are derived from your keyset, so every device of the account has the same
+ones, and they are vouched for by your existing signing key (your
+fingerprint does not change) and by an ML-DSA-65 signature.
+
+Turn it on once every device of the account is updated: an older
+SecretSpace cannot open vault keys protected this way.
+
+- **Members** marks each member's copy of the key "post-quantum" or
+  "classic".
+- **Upgrade to post-quantum**: for a vault you own, once everyone in it has
+  post-quantum keys, a card offers it. It is Change key: a new key, written
+  post-quantum for everyone. It is never done on its own.
+- A contact whose published post-quantum keys do not check out is shown a
+  warning in the fingerprint dialog and gets the classic wrap.
+
+The same as the PC's 4.15.0 and Android 1.1.0 (the PC's DESIGN-PQC.md, step 1).
+
 ## Where it is
 
 | Step | State |
@@ -188,7 +218,9 @@ tested on Linux without a Mac or phone.
   resolve each), with counters in place of the clock and fresh ids on both
   sides, so every value is compared exactly.
 - `tools/check_on_pc.py` goes the other way: the PC's code opens what the
-  Swift code made (`build/made-on-iphone.json`, written by `swift test`).
+  Swift code made (`build/made-on-iphone.json`, written by `swift test`),
+  and checks its post-quantum keys, both signatures on them and its hybrid
+  wraps (`build/iphone-pq-made.json`).
 - `tools/lab_server.py` starts a real SecretSpace Server over HTTPS with a
   certificate of its own, fills it from the PC's code (alice, bob, carol and
   more, with shared vaults), runs the tests against it, and lets them ask the
@@ -212,8 +244,10 @@ requests go through libcurl (`Sources/CCurlShim`, opened at run time) with
 that file as the only CA; the tests check that another certificate is
 refused.
 
-Libraries: [swift-crypto](https://github.com/apple/swift-crypto) for HKDF,
-X25519, Ed25519, AES-GCM and SHA-256 (on an iPhone it is Apple's CryptoKit);
+Libraries: [swift-crypto](https://github.com/apple/swift-crypto) (4.0.0 or
+newer) for HKDF, X25519, Ed25519, AES-GCM, SHA-256 and ML-KEM-768 /
+ML-DSA-65 made from their seeds (on an iPhone it is Apple's CryptoKit, which
+has ML-KEM and ML-DSA from iOS 26 on);
 Argon2id is the reference C implementation
 ([P-H-C/phc-winner-argon2](https://github.com/P-H-C/phc-winner-argon2),
 20190702, CC0 / Apache-2.0, in `Sources/CArgon2` with its licence). JSON is

@@ -173,6 +173,17 @@ struct MembersScreen: View {
                     } else {
                         Muted("Asking the server…")
                     }
+                    if members.showsUpgrade {
+                        Gap()
+                        Card {
+                            SectionLabel("Post-quantum")
+                            Text(MembersModel.upgradeNote).font(Typo.body).foregroundStyle(look.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Gap(Sp.s)
+                            MainButton("Upgrade to post-quantum", wide: true) { members.ask = .upgrade }
+                                .disabled(model.busy != nil)
+                        }
+                    }
                     if members.isOwner {
                         Gap()
                         MainButton("Add a person", wide: true) { members.ask = .add }.disabled(model.busy != nil)
@@ -208,6 +219,9 @@ struct MembersScreen: View {
         case .changeKey?:
             ConfirmDialog("Change the vault's key", text: members.changeKeyText, action: "Change key", danger: false,
                           dismiss: { members.ask = nil }) { members.changeKey() }
+        case .upgrade?:
+            ConfirmDialog("Upgrade to post-quantum", text: members.upgradeText, action: "Upgrade", danger: false,
+                          dismiss: { members.ask = nil }) { members.upgradeKey() }
         }
     }
 }
@@ -278,6 +292,10 @@ private struct FingerprintDialog: View {
             if let warning = t.warning {
                 Gap(Sp.s)
                 Text(warning).font(Typo.small).foregroundStyle(look.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            if let pqWarning = t.pqWarning {
+                Gap(Sp.s)
+                Text(pqWarning).font(Typo.small).foregroundStyle(look.warn).fixedSize(horizontal: false, vertical: true)
             }
             Gap(Sp.m)
             SectionLabel(t.label)

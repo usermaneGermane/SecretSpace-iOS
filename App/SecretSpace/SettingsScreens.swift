@@ -38,6 +38,8 @@ struct SettingsScreen: View {
                     Gap(Sp.m)
                     ServerSettings(model: model)
                     Gap(Sp.m)
+                    PqSettings(model: model)
+                    Gap(Sp.m)
                     SecuritySettings(model: model)
                     Gap(Sp.m)
                     AppearanceSettings(settings: model.settings)
@@ -112,6 +114,25 @@ private struct ServerSettings: View {
                     model.disconnect()
                 }
             }
+        }
+    }
+}
+
+/// Settings → Post-quantum (DESIGN-PQC.md, owner decision D1): off by default;
+/// turning it on publishes the account's post-quantum keys (needs a server
+/// with pq1, and iOS 26 or newer). A refusal stays in view in place of the line under it.
+private struct PqSettings: View {
+    let model: AppModel
+
+    var body: some View {
+        let _ = model.version
+        Card {
+            SectionLabel("Post-quantum")
+            SwitchRow("Post-quantum protection", detail: model.pqHint,
+                      on: Binding(get: { model.pqOn }, set: { model.setPqProtection($0) }),
+                      enabled: model.busy == nil && (model.pqOn || model.pqCanSwitch))
+            Gap(Sp.xs)
+            Muted(AppModel.pqAbout, Typo.caption)
         }
     }
 }

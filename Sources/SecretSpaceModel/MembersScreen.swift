@@ -5,7 +5,9 @@ import SecretSpaceCore
 /// The PC's Members window (Android's MembersScreen): who can open the
 /// vault and as what, your own fingerprint to read out, and -- for owners --
 /// adding a person after comparing fingerprints, changing roles, removing
-/// someone (with a new key in the same step) and changing the key.
+/// someone (with a new key in the same step), changing the key -- and,
+/// once every member has post-quantum keys, "Upgrade to post-quantum"
+/// (DESIGN-PQC.md, owner decision D2: Change key, pressed by the owner).
 @Observable
 public final class MembersModel {
     /// The PC's sharing_ui.ROLE_LABELS and ROLE_NOTES.
@@ -26,12 +28,16 @@ public final class MembersModel {
         case fingerprint(AccountSync.ContactKeys, role: String?)
         case remove(String)
         case changeKey
+        /// "Upgrade to post-quantum" (decision D2): Change key, now with hybrid wraps.
+        case upgrade
         case role(String, String)
     }
 
     @ObservationIgnored let model: AppModel
     public let vaultId: String
     public private(set) var members: [AccountSync.Member]? = nil
+    /// Offer "Upgrade to post-quantum" (owner decision D2)?
+    public private(set) var upgrade = false
     public var ask: Ask? = nil
 
     public init(_ model: AppModel, vaultId: String) {
@@ -52,19 +58,25 @@ public final class MembersModel {
 
     public var countText: String { (members?.count ?? 0) == 1 ? "1 member" : "\(members?.count ?? 0) members" }
 
-    /// A member's second line, and whether it is a warning.
+    /// How a member's copy of the vault key is wrapped, in words (the PC's sharing_ui.WRAP_LABELS).
+    public static let WRAP_LABELS = ["pq": "post-quantum", "classic": "classic"]
+
+    /// A member's second line (the PC's sharing_ui.member_detail): role, how
+    /// their copy of the key is wrapped (when known), and whether the
+    /// fingerprint was checked -- and whether it is a warning.
     public static func detail(_ m: AccountSync.Member) -> (String, Bool) {
-        if m.me { return (roleLabel(m.role), false) }
-        if m.verified { return (roleLabel(m.role) + "  ·  fingerprint checked on this phone", false) }
-        return (roleLabel(m.role) + "  ·  fingerprint not checked on this phone", true)
+        var parts = [roleLabel(m.role)]
+        if let wrap = WRAP_LABELS[m.wrap] { parts.append(wrap) }
+        if !m.me { parts.append(m.verified ? "fingerprint checked on this phone" : "fingerprint not checked on this phone") }
+        return (parts.joined(separator: "  ·  "), !m.me && !m.verified)
     }
 
     public func reload() {
         guard let open else { return }
         let id = vaultId
         model.run("Asking the server…") {
-            let listed = try open.members(id)
-            self.model.ui { self.members = listed }
+            let (listed, offered) = try open.membersAndUpgrade(id)
+            self.model.ui { self.members = listed; self.upgrade = offered }
         }
     }
 
@@ -74,8 +86,8 @@ public final class MembersModel {
         let id = vaultId
         model.run(what) {
             try work(open)
-            let listed = try open.members(id)
-            self.model.ui { self.members = listed }
+            let (listed, offered) = try open.membersAndUpgrade(id)
+            self.model.ui { self.members = listed; self.upgrade = offered }
         }
     }
 
@@ -121,6 +133,24 @@ public final class MembersModel {
         step("Changing the key…") { try $0.changeKey(id) }
     }
 
+    /// Show the "Upgrade to post-quantum" card: an owner, and everyone here has post-quantum keys.
+    public var showsUpgrade: Bool { isOwner && upgrade }
+
+    public static let upgradeNote = "Everyone here has post-quantum keys. Give the vault a new key that is protected " +
+        "against quantum computers too."
+
+    public var upgradeText: String {
+        "Give “\(name)” a new, post-quantum protected key?\n\nThis is Change key: every member gets the new key with " +
+            "their next sync. The vault is synced first." + unchecked()
+    }
+
+    /// Pressed and confirmed: Change key, which now writes hybrid wraps for everyone.
+    public func upgradeKey() {
+        ask = nil
+        let id = vaultId
+        step("Upgrading the key…") { try $0.changeKey(id) }
+    }
+
     /// The members who stay and whose keys were never compared here (the PC's `unchecked`).
     public func unchecked(leaving: String? = nil) -> String {
         let names = (members ?? []).filter { !$0.me && !$0.verified && $0.username != leaving }.map { $0.username }
@@ -142,7 +172,7 @@ public final class MembersModel {
 
     /// The fingerprint dialog's texts.
     public static func fingerprintTexts(_ keys: AccountSync.ContactKeys, sharing: Bool)
-        -> (title: String, ask: String, warning: String?, label: String, note: String, yes: String) {
+        -> (title: String, ask: String, warning: String?, pqWarning: String?, label: String, note: String, yes: String) {
         let who = keys.username
         return ("Is this \(who)?",
                 "Ask \(who) to open Vaults → Members in their SecretSpace and read you the fingerprint shown at the top " +
@@ -150,6 +180,8 @@ public final class MembersModel {
                 keys.status == "changed" ? "Warning: the server now gives DIFFERENT keys for \(who) than this phone has " +
                     "seen before. That happens when an account was deleted and made again — or when someone is " +
                     "pretending to be \(who). Go on only if \(who) confirms the fingerprint below." : nil,
+                // Never trusted: the share (if any) is classic, as for an account without post-quantum keys.
+                keys.pqWarning.isEmpty ? nil : keys.pqWarning + " The vault key goes to them the classic way.",
                 "\(who)'s fingerprint must be",
                 sharing ? "If it is different, stop: the vault's key would go to someone else."
                     : "If it is different, do not trust changes shown under this name.",
