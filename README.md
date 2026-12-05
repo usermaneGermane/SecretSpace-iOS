@@ -10,6 +10,30 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 0.3: post-quantum signatures on vault keys
+
+**Needs iOS 26 or newer**, like 0.2's post-quantum protection. The same as
+SecretSpace 4.16 on the PC and Android 1.2, and it works together with them
+(the PC's DESIGN-PQC.md, step 2a).
+
+Every copy of a vault key on the server carries its owner's signature, so a
+server cannot hand out a key of its own making. With **Post-quantum
+protection** on, that signature now comes twice: **Ed25519** as before and
+**ML-DSA-65** over the same thing, so it holds against a quantum forger too.
+
+- Written at new vaults, sharing and **Change key**, once your post-quantum
+  keys are published and the server keeps the new signature (SecretSpace
+  Server 2.7.0 Linux / 2.6.0 Windows or newer, which says `pq2`); with an
+  older server nothing changes.
+- Keys you signed earlier get the second signature at your next sync, with
+  no new key.
+- A key whose post-quantum signature does not check out against the
+  signer's checked post-quantum keys is **refused**, and nothing is changed.
+  A key with no post-quantum signature is taken on Ed25519 alone, as before.
+- On iOS older than 26 the phone cannot check an ML-DSA signature: a vault
+  key that carries one is refused with a message saying it needs iOS 26
+  (nothing is changed); keys without one are taken as before.
+
 ## New in 0.2: post-quantum protection
 
 **Needs iOS 26 or newer** (Apple's ML-KEM and ML-DSA arrived in iOS 26; on
@@ -219,8 +243,9 @@ tested on Linux without a Mac or phone.
   sides, so every value is compared exactly.
 - `tools/check_on_pc.py` goes the other way: the PC's code opens what the
   Swift code made (`build/made-on-iphone.json`, written by `swift test`),
-  and checks its post-quantum keys, both signatures on them and its hybrid
-  wraps (`build/iphone-pq-made.json`).
+  and checks its post-quantum keys, both signatures on them, its hybrid
+  wraps and its Ed25519 + ML-DSA-65 signatures on vault keys
+  (`build/iphone-pq-made.json`).
 - `tools/lab_server.py` starts a real SecretSpace Server over HTTPS with a
   certificate of its own, fills it from the PC's code (alice, bob, carol and
   more, with shared vaults), runs the tests against it, and lets them ask the
