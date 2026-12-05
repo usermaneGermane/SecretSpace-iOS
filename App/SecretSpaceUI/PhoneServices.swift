@@ -50,6 +50,7 @@ public enum AppGroup {
     public static func makeModel(links: LinkOpener) -> AppModel {
         let root = Self.root
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        AccountServer.appRoot = root
         let services = Services(worker: DispatchWorker(), clock: SystemClock(), settings: DefaultsStore(suite: suite),
                                 keyVault: SecureEnclaveKeyVault(), pasteboard: SystemPasteboard(), files: FoundationFiles(),
                                 camera: SystemCamera(), releases: GitHubReleases(), links: links)

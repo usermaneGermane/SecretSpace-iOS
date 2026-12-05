@@ -200,11 +200,29 @@ open class AccountServer {
     }
     #endif
 
+    /// Where the app keeps its files (`<root>/servers/<host>.crt` holds a
+    /// server's certificate). Set by the app at start.
+    nonisolated(unsafe) public static var appRoot: URL? = nil
+
+    /// The certificate file as stored, or -- when that path is gone -- the
+    /// same file in today's app folder. iOS moves an app's data folder to a
+    /// new path when the app is updated or reinstalled, so an absolute path
+    /// saved by an earlier install no longer exists (owner, 5 Dec 2026: after
+    /// the 0.2.0 update the certificate had to be picked again).
+    static func locate(_ caFile: String) -> String {
+        guard !caFile.isEmpty, !FileManager.default.fileExists(atPath: caFile), let root = appRoot else {
+            return caFile
+        }
+        let name = URL(fileURLWithPath: caFile).lastPathComponent
+        let moved = root.appendingPathComponent("servers").appendingPathComponent(name).path
+        return FileManager.default.fileExists(atPath: moved) ? moved : caFile
+    }
+
     public init(_ url: String, caFile: String = "", timeoutMs: Int = 20_000) throws {
         var u = Substring(url)
         while u.hasSuffix("/") { u = u.dropLast() }
         self.url = String(u)
-        self.caFile = caFile
+        self.caFile = Self.locate(caFile)
         self.timeout = TimeInterval(timeoutMs) / 1000
         if self.url.isEmpty { throw SyncError("No server address configured.") }
     }
