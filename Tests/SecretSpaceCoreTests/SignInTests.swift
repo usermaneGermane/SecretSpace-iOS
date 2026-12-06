@@ -36,7 +36,9 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(account.vaultRecord(names["From Bob"]!).text("key_signer"), "bob")
         let bob = try XCTUnwrap(account.contact("bob"))
         XCTAssertFalse(bob.verified)                       // seen, not compared by the user
-        XCTAssertEqual(ac.accountFingerprint(publicKey: bob.publicKey, signingKey: bob.signingKey), s("bob_fingerprint"))
+        // 5.0: fingerprint v2, over his PQ keys too (taken with the vault key, checked by his signing key)
+        XCTAssertEqual(ac.accountFingerprint(publicKey: bob.publicKey, signingKey: bob.signingKey,
+                                             mlkemPublic: bob.mlkemPublic, mldsaPublic: bob.mldsaPublic), s("bob_fingerprint"))
         for id in account.vaultIds() { XCTAssertTrue(try account.vaultFile(id).basePath.exists) }
 
         // Next time the password alone opens it: the Secret Key is kept here.

@@ -428,6 +428,19 @@ public enum AccountCrypto {
     /// Said where the phone's iOS has no ML-KEM / ML-DSA (before iOS 26).
     public static let PQ_NEEDS_IOS = "Post-quantum protection needs iOS 26 or newer on this iPhone."
 
+    /// SecretSpace 5.0 before iOS 26 (owner decision I, DESIGN-PQC.md §14):
+    /// shown once (a dialog), always in Settings, and in a sync's summary when
+    /// vaults were skipped. Not an error.
+    public static let PQ_VAULTS_NEED_IOS = "Vaults other than your personal one need iOS 26 or newer on this iPhone, " +
+        "because SecretSpace 5.0 protects them post-quantum. Everything else works: your personal vault, its entries " +
+        "and passwords, and accounts on this phone only. Until then those vaults are skipped at sync."
+
+    /// ... and putting an account made here onto a 5.0 server (its sign-up
+    /// carries the post-quantum keys, which this iPhone cannot make yet).
+    public static let PQ_SIGN_UP_NEEDS_IOS = "A SecretSpace 5.0 server takes new accounts only with their " +
+        "post-quantum keys, which need iOS 26 or newer on this iPhone. Make the account on this phone only for now, " +
+        "or on a computer. Nothing was changed."
+
     /// Can this device compute post-quantum keys (iOS 26 or newer; always off Apple platforms)?
     public static var pqAvailable: Bool {
         if pqHiddenForTests { return false }
@@ -619,9 +632,47 @@ public enum AccountCrypto {
     }
 
     /// Six groups of four digits, read aloud before the first share.
-    public static func fingerprint(_ publicKey: Data) -> String {
-        // int.from_bytes(digest[:12], "big") % 10**24, in decimal, 24 digits.
-        var number = [UInt8](sha256(NOW.label("fingerprint"), publicKey).prefix(12))
+    public static func fingerprint(_ publicKey: Data) -> String { digits(sha256(NOW.label("fingerprint"), publicKey)) }
+
+    /// SecretSpace 5.0 (DESIGN-PQC.md §14 item 6): SHA-256 over
+    /// label("fingerprint v2") + X25519 + Ed25519 + ML-KEM-768 + ML-DSA-65
+    /// public keys, in the same 6 x 4 digits.
+    public static func fingerprintV2(publicKey: Data, signingKey: Data, mlkemPublic: Data, mldsaPublic: Data) -> String {
+        digits(sha256(NOW.label("fingerprint v2"), publicKey + signingKey + mlkemPublic + mldsaPublic))
+    }
+
+    /// The fingerprint two people compare before the first share: it covers
+    /// all of an account's public keys, so one check vouches for the keys a
+    /// vault key is wrapped to *and* the keys the account signs with.
+    ///
+    /// From 5.0 on it is `fingerprintV2`, over the post-quantum keys too. An
+    /// account without post-quantum keys (an app that never published them)
+    /// still has the first one, over X25519 + Ed25519, which is also what that
+    /// older app shows.
+    public static func accountFingerprint(publicKey: Data, signingKey: Data, mlkemPublic: Data? = nil,
+                                          mldsaPublic: Data? = nil) -> String {
+        if let mlkemPublic, let mldsaPublic, !mlkemPublic.isEmpty, !mldsaPublic.isEmpty {
+            return fingerprintV2(publicKey: publicKey, signingKey: signingKey, mlkemPublic: mlkemPublic,
+                                 mldsaPublic: mldsaPublic)
+        }
+        return fingerprint(publicKey + signingKey)
+    }
+
+    /// This account's fingerprint as its owner reads it out: version 2 (the
+    /// post-quantum keys come from the keyset). Before iOS 26 this iPhone
+    /// cannot make those keys, and shows the first one (decision I: it shares
+    /// nothing until then).
+    public static func ownFingerprint(_ keyset: Keyset) throws -> String {
+        let pub = try publicKeyOf(keyset)
+        let signing = try signingKeyOf(keyset)
+        guard pqAvailable else { return accountFingerprint(publicKey: pub, signingKey: signing) }
+        return accountFingerprint(publicKey: pub, signingKey: signing, mlkemPublic: try mlkemPublicOf(keyset),
+                                  mldsaPublic: try mldsaPublicOf(keyset))
+    }
+
+    /// int.from_bytes(digest[:12], "big") % 10**24, in decimal, 24 digits, in six groups of four.
+    static func digits(_ digest: Data) -> String {
+        var number = [UInt8](digest.prefix(12))
         var decimal: [Character] = []
         while number.contains(where: { $0 != 0 }) {          // long division by 10
             var rest = 0
@@ -637,10 +688,6 @@ public enum AccountCrypto {
         return stride(from: 0, to: 24, by: 4).map { i in
             String(digits.dropFirst(i).prefix(4))
         }.joined(separator: " ")
-    }
-
-    public static func accountFingerprint(publicKey: Data, signingKey: Data) -> String {
-        fingerprint(publicKey + signingKey)
     }
 
     // ------------------------------------------------------------------ signing

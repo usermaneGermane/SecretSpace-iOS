@@ -116,9 +116,6 @@ public final class AppModel {
     public private(set) var newPhrase: Recovery.NewPhrase? = nil
     public private(set) var version = 0
     public private(set) var newerRelease: UpdateCheck.Release? = nil
-    /// Settings -> Post-quantum protection: its keys going to the server now, or why the server refused them.
-    public internal(set) var pqPublishing = false
-    public internal(set) var pqRefused: String? = nil
 
     /// When the app went to the background; it locks if it stays there too long.
     @ObservationIgnored private var leftAt = 0.0
@@ -538,7 +535,6 @@ public final class AppModel {
         question?.answer(nil)
         question = nil
         newPhrase = nil
-        pqRefused = nil
         let name = open?.account.username
         open = nil
         vaultId = nil
@@ -614,7 +610,18 @@ public final class AppModel {
         }
         return v.added.map { "New from the server: \($0)" } +
             v.removed.map { "\($0): no longer shared with you, so removed from this phone" } +
-            v.gone.map { "\($0): deleted on another device, kept on this phone only (see Vaults)" }
+            v.gone.map { "\($0): deleted on another device, kept on this phone only (see Vaults)" } +
+            // Owner decision U (5.0): an owner's sync gives a vault not yet post-quantum for everyone a new key.
+            (report.upgraded.isEmpty ? [] : ["New post-quantum key for: " + report.upgraded.joined(separator: ", ")]) +
+            // Owner decision I: before iOS 26 the vaults other than the personal one are skipped, which is no error.
+            (v.skippedBeforeIos26 ? [Self.ios26Skipped(v)] : [])
+    }
+
+    /// The sync summary's line for the vaults skipped before iOS 26 (owner decision I).
+    static func ios26Skipped(_ v: AccountSync.VaultChanges) -> String {
+        var names = v.needIos26
+        if v.needIos26New > 0 { names.append(v.needIos26New == 1 ? "1 new vault" : "\(v.needIos26New) new vaults") }
+        return "Not synced (needs iOS 26): " + names.joined(separator: ", ") + ". " + AccountCrypto.PQ_VAULTS_NEED_IOS
     }
 
     public func answer(_ choices: [String: String]?) { question?.answer(choices) }

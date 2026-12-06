@@ -328,10 +328,7 @@ public final class Account {
     public var personalId: String { info.text("personal_vault")! }
 
     public var fingerprint: String {
-        get throws {
-            AccountCrypto.accountFingerprint(publicKey: try AccountCrypto.publicKeyOf(keyset),
-                                             signingKey: try AccountCrypto.signingKeyOf(keyset))
-        }
+        get throws { try AccountCrypto.ownFingerprint(keyset) }
     }
     public var signingKey: String { get throws { AccountCrypto.b64(try AccountCrypto.signingKeyOf(keyset)) } }
     public var secretKeyText: String { AccountCrypto.formatSecretKey(secret) }
@@ -394,22 +391,37 @@ public final class Account {
         name == username ? try? AccountCrypto.mldsaPublicOf(keyset) : contact(name)?.mldsaPublic
     }
 
-    // -- post-quantum protection (DESIGN-PQC.md, owner decision D1) ----------
-    /// Settings -> "Post-quantum protection": off unless the user turns it on (step 1: when every device is updated).
-    public var pqEnabled: Bool { info.flag("pq_on") }
-
-    public func setPqEnabled(_ on: Bool) throws { try writeInfo(info.with(("pq_on", .bool(on)))) }
+    // -- post-quantum protection (DESIGN-PQC.md §14: always on from 5.0) ------
+    /// Always on from SecretSpace 5.0: the 0.2 - 0.4 Settings switch is gone.
+    /// An account file that still says `pq_on: false` reads the same; the
+    /// field is left as it is and no longer means anything.
+    public var pqEnabled: Bool { true }
 
     /// Has the account's server got its post-quantum keys (seen in /v2/me)?
+    /// (Whether the own vault keys must carry their post-quantum signature
+    /// goes by `pqKeysSeen`, which never goes back.)
     public var pqPublished: Bool { info.flag("pq_published") }
 
     public func setPqPublished(_ published: Bool) throws {
-        if pqPublished != published { try writeInfo(info.with(("pq_published", .bool(published)))) }
+        if pqPublished != published || (published && !pqKeysSeen) {
+            var fresh = info.with(("pq_published", .bool(published)))
+            if published { fresh = fresh.with(("pq_keys_seen", .bool(true))) }
+            try writeInfo(fresh)
+        }
     }
 
-    /// May a vault key be wrapped to this account post-quantum? Its switch is
-    /// on, its keys are on its server -- and this iPhone has ML-KEM (iOS 26 or newer).
-    public var pqReady: Bool { pqEnabled && pqPublished && AccountCrypto.pqAvailable }
+    /// Has this device ever seen the account's PQ keys on its server? It stays
+    /// so (only another server forgets it), so a server that later hides or
+    /// swaps the keys cannot reopen the back-fill window in which the
+    /// account's own vault keys are taken on Ed25519 alone (AccountSync.checkKey).
+    public var pqKeysSeen: Bool { info.flag("pq_keys_seen") }
+
+    /// Does this account wrap, sign and seal post-quantum? Always from 5.0
+    /// where this iPhone has ML-KEM / ML-DSA (iOS 26 or newer): the keys are
+    /// derived from the keyset, so they need nothing published to be used
+    /// (they are published at the next sync). Before iOS 26 never (owner
+    /// decision I: the vaults that need it are skipped at sync).
+    public var pqReady: Bool { AccountCrypto.pqAvailable }
 
     /// A vault key wrapped to this account's own keys: hybrid when `pq`
     /// (default: `pqReady`, and only in the current format), else classic in `fmt`.
@@ -596,7 +608,7 @@ public final class Account {
             let extra = extra()
             fresh = fresh.with(("vaults", .object(extra.keys.map { id in
                 (id, .object((extra[id]?.objectValue ?? []).filter { !serverOnly.contains($0.0) }))
-            }))).without("pq_published")                  // that server had the PQ keys
+            }))).without("pq_published").without("pq_keys_seen")     // that server had the PQ keys
         }
         try writeInfo(fresh)
     }

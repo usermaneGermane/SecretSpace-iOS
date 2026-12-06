@@ -211,11 +211,10 @@ final class PqCryptoTests: XCTestCase {
         return (store, account)
     }
 
-    /// A vault still in the SecretSpace 3 format keeps classic wraps in that format, even with the switch on.
+    /// A vault still in the SecretSpace 3 format keeps classic wraps in that format (a member may still run
+    /// SecretSpace 3); 5.0 gives it no new wraps at all until it moves to the current format.
     func testAnOldFormatVaultNeverGetsAHybridWrap() throws {
         let (_, account) = try newAccount("olda")
-        try account.setPqEnabled(true)
-        try account.setPqPublished(true)
         XCTAssertTrue(account.pqReady)
         let key = ac.newVaultKey(), id = ac.newVaultId()
         let wrapped = try account.wrapForSelf(key, id, fmt: ac.OLD)
@@ -223,25 +222,22 @@ final class PqCryptoTests: XCTestCase {
         XCTAssertEqual(try ac.wrapFormat(wrapped), ac.OLD)
         XCTAssertEqual(unb64(try account.wrapForSelf(key, id)).first, 3)
         XCTAssertEqual(try ac.unwrapKey(account.keyset, wrapped: wrapped, vaultId: id, member: "olda"), key)
-        // ... and the switch alone (keys not on a server) is not enough
+        // ... and keys not on a server change nothing: 5.0 always wraps post-quantum
         try account.setPqPublished(false)
-        XCTAssertEqual(unb64(try account.wrapForSelf(key, id)).first, 2)
+        XCTAssertEqual(unb64(try account.wrapForSelf(key, id)).first, 3)
+        let e = assertThrows(SyncError.self) { try AccountSync.wrap(account, key, id, ac.OLD, "olda") }
+        XCTAssertTrue(e?.message.contains("format of SecretSpace 3") == true, e?.message ?? "")
     }
 
-    /// Settings: an account on no server just keeps the choice, for when it goes on one.
-    func testAnAccountOnNoServerJustStoresTheChoice() throws {
-        let (store, account) = try newAccount("solo")
-        XCTAssertFalse(account.pqEnabled)
-        XCTAssertTrue(OpenAccount(account).pqHint().hasPrefix("Off."))
-        XCTAssertEqual(try AccountSync.setPqProtection(account, true), "stored")
-        XCTAssertTrue(try store.unlock("solo", "pw").pqEnabled)
+    /// 5.0: an account on no server is post-quantum too; its keys go up with it.
+    func testAnAccountOnNoServerIsPostQuantumToo() throws {
+        let (_, account) = try newAccount("solo")
+        XCTAssertTrue(account.pqEnabled && account.pqReady)
         XCTAssertFalse(account.pqPublished)
-        XCTAssertEqual(OpenAccount(account).pqHint(), "On. Your keys are published when this account goes on a server.")
-        // a vault made now stays classic: nobody has the keys yet
+        XCTAssertEqual(OpenAccount(account).pqHint(),
+                       "Always on. Your post-quantum keys are published when this account goes on a server.")
         let made = try account.createVault("Box")
-        XCTAssertEqual(ac.wrapKind(account.vaultRecord(made.hex).text("wrapped_key")!), "classic")
-        XCTAssertEqual(try AccountSync.setPqProtection(account, false), "off")
-        XCTAssertFalse(try store.unlock("solo", "pw").pqEnabled)
+        XCTAssertEqual(ac.wrapKind(account.vaultRecord(made.hex).text("wrapped_key")!), "pq")
     }
 
     // ===================================================================== C. the vectors every port is held to

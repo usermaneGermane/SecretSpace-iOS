@@ -351,8 +351,10 @@ final class PqSealsTests: XCTestCase {
 
     // ===================================================================== D. sync, against the real server, with PCs
     /// An account made on a PC (that PC stays in the lab), signed in on a fresh phone.
-    private func phone(_ who: String) throws -> OpenAccount {
-        let made = Lab.pc("new_account", ["who": who])
+    private func phone(_ who: String) throws -> OpenAccount { try signIn(who, Lab.pc("new_account", ["who": who])) }
+
+    /// The account a PC made (`made`: new_account's reply), signed in on a fresh phone.
+    private func signIn(_ who: String, _ made: Obj) throws -> OpenAccount {
         let store = AccountStore(tempDir("pq2b-\(who)"), secrets: cheap)
         let signed = try AccountSync.signIn(store, Lab.url, Lab.ca, who, made["password"] as! String,
                                             made["secret_key_text"] as? String)
@@ -361,9 +363,23 @@ final class PqSealsTests: XCTestCase {
         return open
     }
 
+    /// 5.0 has no switch: post-quantum is always ready.
     private func pqOn(_ open: OpenAccount, file: StaticString = #filePath, line: UInt = #line) throws {
-        try open.setPqProtection(true)
         XCTAssertTrue(open.account.pqReady, "post-quantum protection is ready", file: file, line: line)
+    }
+
+    /// `work` with the PCs making no seals (as an app before 4.17 left its lines); sealing again afterwards.
+    @discardableResult
+    private func withoutPcSeals<T>(_ work: () throws -> T) rethrows -> T {
+        Lab.pc("sealing", ["on": false])
+        defer { Lab.pc("sealing", ["on": true]) }
+        return try work()
+    }
+
+    /// This phone forgets `who`'s PQ keys (as one that met them before they had any), keeping the rest.
+    private func forgetPqKeys(_ open: OpenAccount, _ who: String) throws {
+        let seen = open.account.contact(who)!
+        try open.account.rememberContact(who, seen.publicKey, seen.signingKey, seen.verified)
     }
 
     /// A vault of `open`'s with one entry, on the server, shared with `with` as editors.
@@ -438,7 +454,7 @@ final class PqSealsTests: XCTestCase {
         XCTAssertEqual(seal["by"] as? String, "s2b1")
         XCTAssertEqual(covers(seal).count, 3)
         assertPy(PyList(try serverSeals(a, team)), PyList([seal]))
-        XCTAssertTrue(try a.activity(team).allSatisfy { $0.pq && $0.state == Changelog.OK })
+        XCTAssertTrue(try a.activity(team).allSatisfy { $0.pq == OpenAccount.PQ_SEALED && $0.state == Changelog.OK })
         try Lab.sync(a)                                                   // nothing new: none
         assertPy(PyList(try sealsIn(a, team)), PyList([seal]))
         try a.add(team, "VPN", "me", "vpn")
@@ -456,21 +472,22 @@ final class PqSealsTests: XCTestCase {
         XCTAssertEqual(onPc.problems, [])
     }
 
-    func testNoSealsWhilePqIsNotReady() throws {
+    /// Lines from before 5.0 (made by an app before 4.17: no seals) get their seal at this phone's next sync.
+    func testLinesFromBefore50AreSealedAtTheNextSync() throws {
         try Lab.need()
-        let a = try phone("s2b2")
-        let team = try a.createVault("Team")
-        try a.add(team, "Router", "me", "r0uter")
-        try Lab.sync(a)
+        let made = Lab.pc("new_account", ["who": "s2b2"])
+        withoutPcSeals { Lab.pc("make_vault", ["who": "s2b2", "name": "Team", "site": "Router", "password": "r0uter"]) }
+        let a = try signIn("s2b2", made)                                  // signing in fetches, and seals nothing
+        let team = a.vaults().first { $0.name == "Team" }!.id
         XCTAssertFalse(try a.account.vaultFile(team).load().contains(Changelog.SEALS_KEY))
-        XCTAssertTrue(try a.activity(team).allSatisfy { !$0.pq })
-        // turned on later: the lines written before get their seal at the next sync, even with nothing else to sync
-        try pqOn(a)
+        XCTAssertEqual(try a.activity(team).map { $0.pq }, [OpenAccount.PQ_NOT_SEALED])
+        // the lines written before get their seal at the next sync, even with nothing else to sync
         try Lab.sync(a)
         let seals = try sealsIn(a, team)
         XCTAssertEqual(seals.count, 1)
         XCTAssertEqual(covers(seals[0]).count, 1)
         assertPy(PyList(try serverSeals(a, team)), PyList(seals))
+        XCTAssertEqual(try a.activity(team).map { $0.pq }, [OpenAccount.PQ_SEALED])
     }
 
     /// Before iOS 26 this iPhone never seals and never marks; on iOS 26 the next sync seals what was left.
@@ -490,7 +507,7 @@ final class PqSealsTests: XCTestCase {
             try syncVault(a, team)
             XCTAssertEqual(try sealsIn(a, team).count, 1)
             XCTAssertEqual(try serverSeals(a, team).count, 1)
-            XCTAssertEqual(try marks(a, team), ["s2b8 false", "s2b8 false"])
+            XCTAssertEqual(try marks(a, team), ["s2b8 classic", "s2b8 classic"])      // no ML-DSA key checked
             XCTAssertEqual(try a.ignoredSeals(team), [])
             XCTAssertEqual(a.sealedWithoutKeys(team), [])
         }
@@ -498,18 +515,20 @@ final class PqSealsTests: XCTestCase {
         let seals = try sealsIn(a, team)
         XCTAssertEqual(seals.count, 2)
         XCTAssertEqual(covers(seals[1]).count, 1)
-        XCTAssertEqual(try marks(a, team), ["s2b8 true", "s2b8 true"])
+        XCTAssertEqual(try marks(a, team), ["s2b8 sealed", "s2b8 sealed"])
     }
 
     func testAReaderNeverSeals() throws {
         try Lab.need()
-        let a = try phone("s2b3")
-        let team = try a.createVault("Team")
-        try a.add(team, "Router", "me", "r0uter")
-        try Lab.sync(a)
-        // something to take from the server (the account's PC adds an entry), so the reader's sync does commit
-        Lab.pc("sync", ["who": "s2b3"])
-        Lab.pc("add", ["who": "s2b3", "name": "Team", "site": "Mail", "password": "m4il"])
+        let made = Lab.pc("new_account", ["who": "s2b3"])
+        let a = try withoutPcSeals { () throws -> OpenAccount in          // lines from before the seals
+            Lab.pc("make_vault", ["who": "s2b3", "name": "Team", "site": "Router", "password": "r0uter"])
+            let phone = try signIn("s2b3", made)
+            // something to take from the server (the account's PC adds an entry), so the reader's sync does commit
+            Lab.pc("add", ["who": "s2b3", "name": "Team", "site": "Mail", "password": "m4il"])
+            return phone
+        }
+        let team = a.vaults().first { $0.name == "Team" }!.id
         try pqOn(a)
         try a.account.markVault(team, ("role", .string(AccountStore.ROLE_READER)))
         XCTAssertFalse(try a.account.vaultFile(team).canWrite)
@@ -547,69 +566,65 @@ final class PqSealsTests: XCTestCase {
         let log = Changelog.linesOf(try a.account.vaultFile(team).load())
         XCTAssertEqual(coverIds(seals[1]), [log[1]["id"] as! String])     // the PC sealed only its new line
         XCTAssertTrue(Changelog.sealValid(seals[1], team, try ac.mldsaPublicOf(a.account.keyset)))
-        XCTAssertEqual(try marks(a, team), ["s2b7 true", "s2b7 true"])
+        XCTAssertEqual(try marks(a, team), ["s2b7 sealed", "s2b7 sealed"])
         XCTAssertEqual(try a.ignoredSeals(team), [])
     }
 
-    /// The phone seals; a member's PC, which met the phone's account before PQ, checks it once it has the PQ keys.
+    /// The phone seals at every sync; a member's PC, which took the vault with the phone account's PQ keys, checks it.
     func testAMembersPcSeesThePhonesSealsAndThePhoneSeesItsLines() throws {
         try Lab.need()
         let a = try phone("s2a4")
         Lab.pc("new_account", ["who": "s2b4"])
         let team = try team(a, "s2b4")
-        Lab.pc("sync", ["who": "s2b4"])                                   // bob's PC meets alice, no PQ yet
+        Lab.pc("sync", ["who": "s2b4"])                                   // bob's PC takes the vault and alice's PQ keys
         try pqOn(a)
         try a.add(team, "Mail", "me", "m4il")
         try Lab.sync(a)
-        XCTAssertEqual(try sealsIn(a, team).count, 1)
-        XCTAssertEqual(try marks(a, team), ["s2a4 true", "s2a4 true"])
+        XCTAssertEqual(try sealsIn(a, team).count, 2)                     // one per sync
+        XCTAssertEqual(try marks(a, team), ["s2a4 sealed", "s2a4 sealed"])
         // alice's PC: her own key, nothing to look up
         XCTAssertEqual(pcSees("s2a4").rows, Array(repeating: "s2a4 ok true", count: 2))
-        // bob's PC: no mark until it has her checked PQ keys
-        XCTAssertEqual(pcSees("s2b4").rows, Array(repeating: "s2a4 ok false", count: 2))
-        XCTAssertEqual(Lab.pc("note_pq_keys", ["who": "s2b4", "contact": "s2a4"])["mldsa"] as? Bool, true)
+        // bob's PC holds her checked PQ keys (taken with the vault): marked
         let bobs = pcSees("s2b4")
         XCTAssertEqual(bobs.rows, Array(repeating: "s2a4 ok true", count: 2))
-        XCTAssertEqual(bobs.valid, [true])
-        // bob (PQ off) writes a line on his PC: no mark and no seal of his
+        XCTAssertEqual(bobs.valid, [true, true])
+        // bob writes a line on his PC: 5.0 seals his batch too
         Lab.pc("add", ["who": "s2b4", "name": "Team", "site": "Bank", "password": "b4nk"])
         try Lab.sync(a)
-        XCTAssertEqual(try sealsIn(a, team).map { $0["by"] as! String }, ["s2a4"])
-        XCTAssertEqual(try marks(a, team), ["s2b4 false", "s2a4 true", "s2a4 true"])
+        XCTAssertEqual(try sealsIn(a, team).map { $0["by"] as! String }, ["s2a4", "s2a4", "s2b4"])
+        XCTAssertEqual(try marks(a, team), ["s2b4 sealed", "s2a4 sealed", "s2a4 sealed"])
     }
 
-    /// The other way: a PC seals; the member's phone shows the mark once Check signatures fetched the PC account's PQ keys.
+    /// The other way: a PC seals; a phone without the PC account's PQ keys shows "classic" until Check signatures.
     func testAPhoneMemberSeesAPcsSealsAfterCheckSignatures() throws {
         try Lab.need()
         Lab.pc("new_account", ["who": "s2a5"])
         let b = try phone("s2b5")
         Lab.pc("make_vault", ["who": "s2a5", "name": "Team", "site": "Router", "password": "r0uter"])
         Lab.pc("share", ["who": "s2a5", "name": "Team", "to": "s2b5", "role": AccountStore.ROLE_EDITOR])
-        try Lab.sync(b)                                                   // the phone meets alice, no PQ yet
+        try Lab.sync(b)                                                   // the phone meets alice with her PQ keys
         let team = b.vaults().first { $0.name == "Team" }!.id
-        XCTAssertNil(b.account.contact("s2a5")!.mldsaPublic)
-        Lab.pc("pq_on", ["who": "s2a5"])
+        XCTAssertNotNil(b.account.contact("s2a5")!.mldsaPublic)
+        try forgetPqKeys(b, "s2a5")                                       // a phone without them
         Lab.pc("add", ["who": "s2a5", "name": "Team", "site": "Mail", "password": "m4il"])
         try Lab.sync(b)
-        let pcSeals = try sealsIn(b, team)
-        XCTAssertEqual(pcSeals.count, 1)
-        XCTAssertEqual(covers(pcSeals[0]).count, 2)                       // both of alice's lines
-        XCTAssertEqual(try b.activity(team).map { "\($0.state) \($0.pq)" }, ["ok false", "ok false"])
+        XCTAssertEqual(try sealsIn(b, team).map { $0["by"] as! String }, ["s2a5", "s2a5"])   // one per sync of alice's PC
+        XCTAssertEqual(try b.activity(team).map { "\($0.state) \($0.pq)" }, ["ok classic", "ok classic"])
         XCTAssertEqual(b.sealedWithoutKeys(team), ["s2a5"])
         try b.fetchKeys(b.sealedWithoutKeys(team))                        // Activity -> Check signatures
         XCTAssertNotNil(b.account.contact("s2a5")!.mldsaPublic)
-        XCTAssertEqual(try b.activity(team).map { "\($0.state) \($0.pq)" }, ["ok true", "ok true"])
+        XCTAssertEqual(try b.activity(team).map { "\($0.state) \($0.pq)" }, ["ok sealed", "ok sealed"])
         XCTAssertEqual(b.sealedWithoutKeys(team), [])
         XCTAssertEqual(try b.ignoredSeals(team), [])
         // the phone seals its own line in the same vault; alice's PC checks it with the phone account's PQ keys
         try pqOn(b)
         try b.add(team, "Bank", "me", "b4nk")
         try Lab.sync(b)
-        XCTAssertEqual(try sealsIn(b, team).map { $0["by"] as! String }, ["s2a5", "s2b5"])
-        XCTAssertEqual(try marks(b, team), ["s2b5 true", "s2a5 true", "s2a5 true"])
+        XCTAssertEqual(try sealsIn(b, team).map { $0["by"] as! String }, ["s2a5", "s2a5", "s2b5"])
+        XCTAssertEqual(try marks(b, team), ["s2b5 sealed", "s2a5 sealed", "s2a5 sealed"])
         XCTAssertEqual(Lab.pc("note_pq_keys", ["who": "s2a5", "contact": "s2b5"])["mldsa"] as? Bool, true)
         let onPc = pcSees("s2a5")
-        XCTAssertEqual(onPc.valid, [true, true])
+        XCTAssertEqual(onPc.valid, [true, true, true])
         XCTAssertEqual(onPc.rows, ["s2a5 ok true", "s2a5 ok true", "s2b5 ok true"])
     }
 
@@ -639,7 +654,7 @@ final class PqSealsTests: XCTestCase {
             _ = try session.putVault(team, try file.encryptForServer(data), try session.getVault(team).revision)
         }
         try Lab.sync(a)
-        XCTAssertEqual(try a.activity(team).map { "\($0.state) \($0.pq)" }, ["ok true"])          // her own seal too
+        XCTAssertEqual(try a.activity(team).map { "\($0.state) \($0.pq)" }, ["ok sealed"])        // her own seal too
         XCTAssertEqual(try a.ignoredSeals(team).map { "\($0.by) \($0.why)" }, ["s2a6 signature"])
         XCTAssertEqual(try sealsIn(a, team).count, 2)
         let onPc = pcSees("s2a6")

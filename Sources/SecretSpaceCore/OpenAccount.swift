@@ -13,6 +13,14 @@ public final class OpenAccount {
     /// As many lines of a vault's change log as the PC's Activity shows.
     public static let ACTIVITY_SHOWN = 200
 
+    /// The post-quantum state of an Activity line (SecretSpace 5.0,
+    /// DESIGN-PQC.md §14 item 4): sealed by a valid seal of its author; its
+    /// author has known PQ keys but no valid seal covers it yet (a muted
+    /// note, never BAD); its author has no PQ keys known here.
+    public static let PQ_SEALED = "sealed"
+    public static let PQ_NOT_SEALED = "not sealed yet"
+    public static let PQ_CLASSIC = "classic"
+
     public let account: Account
     /// Each vault's data by id, in the order they were read.
     public private(set) var data: [String: Obj] = [:]
@@ -220,31 +228,32 @@ public final class OpenAccount {
         try AccountSync.sharing(account) { try AccountSync.listMembers(account, $0, vaultId) }
     }
 
-    /// The members, and whether to offer "Upgrade to post-quantum" (decision D2), in one session (sharing_ui._listing).
-    public func membersAndUpgrade(_ vaultId: String) throws -> (members: [AccountSync.Member], upgrade: Bool) {
-        try AccountSync.sharing(account) {
-            (try AccountSync.listMembers(account, $0, vaultId), try AccountSync.pqUpgradeOffered(account, $0, vaultId))
+    // ------------------------------------------------------------------ post-quantum (DESIGN-PQC.md §14: always on)
+    /// The status line under Settings -> Post-quantum protection (the PC's
+    /// dialogs.pq_hint). Always on from SecretSpace 5.0 (§14 item 1): no switch
+    /// any more. Before iOS 26 it says what owner decision I says
+    /// (AccountCrypto.PQ_VAULTS_NEED_IOS), permanently.
+    public func pqHint() -> String {
+        if !AccountCrypto.pqAvailable { return AccountCrypto.PQ_VAULTS_NEED_IOS }
+        if account.server == nil {
+            return "Always on. Your post-quantum keys are published when this account goes on a server."
         }
+        if account.pqPublished {
+            return "Always on. Your post-quantum keys are on the server; vault keys are wrapped with X25519 + " +
+                "ML-KEM-768 and signed with Ed25519 + ML-DSA-65."
+        }
+        return "Always on. Your post-quantum keys are published at the next sync."
     }
 
-    // ------------------------------------------------------------------ post-quantum protection (DESIGN-PQC.md, D1)
-    /// Settings -> Post-quantum protection: "off", "stored" (no server) or
-    /// "published"; a server without pq1, or an iPhone before iOS 26, throws.
-    @discardableResult
-    public func setPqProtection(_ on: Bool) throws -> String { try AccountSync.setPqProtection(account, on) }
-
-    /// The line under Settings -> Post-quantum protection (the PC's dialogs.pq_hint).
-    public func pqHint() -> String {
-        if !AccountCrypto.pqAvailable {
-            return "Needs iOS 26 or newer on this iPhone. Until then vault keys are protected the classic way."
+    /// The fingerprint dialog's word on SecretSpace 5.0's fingerprint v2 (sharing_ui.fingerprint_note).
+    public func fingerprintNote(_ keys: AccountSync.ContactKeys) -> String {
+        let who = keys.username
+        if keys.fingerprintV2 {
+            return "The fingerprint changed in SecretSpace 5.0: it now covers \(who)'s post-quantum keys too. If you " +
+                "compared an earlier one, compare once more."
         }
-        if !account.pqEnabled {
-            return "Off. Turn it on once every device of this account is updated: an older SecretSpace cannot open " +
-                "vault keys protected this way."
-        }
-        if account.server == nil { return "On. Your keys are published when this account goes on a server." }
-        if account.pqPublished { return "On. New vault keys are protected against quantum computers." }
-        return "On. Your keys are published at the next sync."
+        return "\(who) has no post-quantum keys yet, so this is the fingerprint of SecretSpace 4. It changes once they " +
+            "update to 5.0."
     }
 
     /// Someone's keys from the server, to compare their fingerprint before sharing or trusting them.
@@ -315,15 +324,18 @@ public final class OpenAccount {
 
     // ------------------------------------------------------------------ activity (the PC's Activity window)
     /// One line of Activity. `state`: Changelog.OK / BAD / UNKNOWN (Ed25519,
-    /// which alone decides); `pq`: a post-quantum seal by the line's author
-    /// checks it too (Changelog.pqChecked; DESIGN-PQC.md §13).
+    /// which alone decides OK / BAD); `pq`: PQ_SEALED (a post-quantum seal by
+    /// the line's author checks it, Changelog.pqChecked), PQ_NOT_SEALED (the
+    /// author has known PQ keys, and no valid seal of theirs covers the line
+    /// yet: their next sync seals it) or PQ_CLASSIC (no PQ keys known for the
+    /// author -- and every line before iOS 26, where no ML-DSA key is checked).
     public struct ActivityRow {
         public let at: String, by: String, what: String
         /// Changelog.OK, BAD or UNKNOWN.
         public let state: String
-        public let pq: Bool
+        public let pq: String
 
-        public init(at: String, by: String, what: String, state: String, pq: Bool = false) {
+        public init(at: String, by: String, what: String, state: String, pq: String = OpenAccount.PQ_CLASSIC) {
             self.at = at
             self.by = by
             self.what = what
@@ -339,10 +351,14 @@ public final class OpenAccount {
         var keys: [String: Data?] = [:]
         return Changelog.linesOf(data[vaultId]).suffix(Self.ACTIVITY_SHOWN).reversed().map { line in
             let by = Py.text(line, "by")
-            var pq = false
-            if !seals.isEmpty {
-                if keys[by] == nil { keys[by] = .some(account.mldsaKeyFor(by)) }
-                pq = Changelog.pqChecked(line, seals, hex, keys[by]!)
+            if keys[by] == nil { keys[by] = .some(AccountCrypto.pqAvailable ? account.mldsaKeyFor(by) : nil) }
+            let pq: String
+            if keys[by]! == nil {
+                pq = Self.PQ_CLASSIC
+            } else if !seals.isEmpty && Changelog.pqChecked(line, seals, hex, keys[by]!) {
+                pq = Self.PQ_SEALED
+            } else {
+                pq = Self.PQ_NOT_SEALED
             }
             return ActivityRow(at: Py.text(line, "at"), by: by, what: Changelog.describe(line),
                                state: Changelog.check(line, hex, account.signingKeyFor(by)), pq: pq)
@@ -501,6 +517,8 @@ public final class OpenAccount {
         public internal(set) var tooNew: [String] = []
         public internal(set) var leftForLater: [String] = []
         public internal(set) var vaultList: AccountSync.VaultChanges? = nil
+        /// The vaults that got a new, post-quantum key by themselves (owner decision U).
+        public internal(set) var upgraded: [String] = []
     }
 
     /// One press of Sync (the PC's account_sync_ui.run_sync): log in once,
@@ -527,7 +545,33 @@ public final class OpenAccount {
             let id = queue.removeFirst()
             try syncOne(server, id, decide, report, retry: true)
         }
+        try upgrade(server, report)
         return report
+    }
+
+    /// Owner decision U (SecretSpace 5.0): the vaults this account owns whose
+    /// key is not post-quantum for every member yet get a new one by
+    /// themselves, once every member has post-quantum keys
+    /// (AccountSync.upgradeVaults). Once per sync, after everything else; the
+    /// sync summary says which (the PC's account_sync_ui._upgrade_step).
+    /// Never before iOS 26 (pqUpgradeDue).
+    private func upgrade(_ server: AccountServer, _ report: SyncReport) throws {
+        let waiting = account.vaultIds().filter {
+            let record = account.vaultRecord($0)
+            return $0 != account.personalId && data[$0] != nil && account.vaultRole($0) == AccountStore.ROLE_OWNER &&
+                record.flag("on_server") && !record.flag("gone_from_server")
+        }
+        if waiting.isEmpty || !account.pqReady { return }
+        let done: [(String, Obj)]
+        do {
+            done = try AccountSync.upgradeVaults(account, server, Dictionary(uniqueKeysWithValues: waiting.map { ($0, data[$0]!) }))
+        } catch is SyncError {
+            return                                      // never stops a sync; the next one tries again
+        }
+        for (id, merged) in done {
+            data[id] = merged
+            report.upgraded.append(try account.vaultFile(id).name)
+        }
     }
 
     private func syncOne(_ server: AccountServer, _ id: String, _ decide: (String, Merge.Result) throws -> [String: String]?,

@@ -156,13 +156,16 @@ open class AccountServer {
     /// A server that keeps accounts' post-quantum keys and hybrid wrapped keys
     /// (DESIGN-PQC.md step 1: SecretSpace Server 2.6.0 Linux / 2.5.0 Windows).
     public static let FEATURE_PQ = "pq1"
-    public static let PQ_TOO_OLD = "This server cannot keep post-quantum keys yet: it needs SecretSpace Server 2.6.0 " +
-        "(Linux) / 2.5.0 (Windows) or newer. Post-quantum protection stays off."
     /// ... and of one that keeps an ML-DSA-65 signature (`key_sig_pq`) next to
     /// each wrapped key's Ed25519 one, and takes a missing one afterwards
     /// (POST /v2/vaults/{id}/key-sig-pq): DESIGN-PQC.md step 2a.
     public static let FEATURE_PQ2 = "pq2"
-    public static let MIN_SERVER = "2.1.0"
+    /// ... and of SecretSpace Server 5.0, which takes only post-quantum wrapped
+    /// keys, each with its ML-DSA signature (DESIGN-PQC.md §14). This version
+    /// writes nothing else, so it needs that server (`MIN_SERVER`).
+    public static let FEATURE_PQ_ONLY = "pq-only"
+    /// This version syncs with nothing older (a test checks).
+    public static let MIN_SERVER = "5.0.0"
     public static let CLIENT_HEADER = "X-SecretSpace-Client"
 
     /// A name in a path: everything but A-Z a-z 0-9 - . _ ~ percent-encoded.
@@ -408,7 +411,8 @@ open class AccountServer {
                             "then sync again. Nothing was changed.")
         }
         let apis = health["api"]?.arrayValue.map { Self.strings(.array($0)).compactMap { Int($0) } } ?? [1]
-        if !apis.contains(Self.API_VERSION) || !features.contains(Self.FEATURE_FORMAT_2) {
+        if !apis.contains(Self.API_VERSION) || !features.contains(Self.FEATURE_FORMAT_2) ||
+            !features.contains(Self.FEATURE_PQ_ONLY) {
             throw SyncError("This server is too old for this SecretSpace: it needs SecretSpace Server " +
                             "\(Self.MIN_SERVER) or newer. Update the server, then sync again. Nothing was changed.")
         }

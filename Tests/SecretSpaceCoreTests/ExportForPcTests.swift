@@ -106,6 +106,10 @@ final class ExportForPcTests: XCTestCase {
                 ("mldsa_hello", .string(ac.b64(try ac.mldsaSign(keyset, Data("hello".utf8))))),
                 ("key_sigs", .array(keySigs)),
                 ("change_log", changeLog),
+                // 5.0: the fingerprint v2 this iPhone reads out (DESIGN-PQC.md §14 item 6), and the 4.x one
+                ("fingerprint_v2", .string(try ac.ownFingerprint(keyset))),
+                ("fingerprint_v1", .string(ac.accountFingerprint(publicKey: try ac.publicKeyOf(keyset),
+                                                                 signingKey: try ac.signingKeyOf(keyset)))),
             ]))
         }
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

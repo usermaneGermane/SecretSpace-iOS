@@ -10,15 +10,85 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## SecretSpace 5.0: post-quantum only
+
+The same as SecretSpace 5.0 on the PC and Android 5.0, and it works together
+with them. From 5.0 every SecretSpace app and server has the same version
+number: this app goes from 0.4 straight to **5.0.0** (still a pre-release
+until it has been tested on a real iPhone).
+
+Every vault key this app writes is now protected against quantum computers,
+with no switch to turn on. 5.0 needs **SecretSpace Server 5.0**, and the
+server takes nothing else; an older SecretSpace on another device has to be
+updated to 5.0 before it can sync with that server (it says so and changes
+nothing).
+
+**On iOS older than 26** (5.0 still installs from iOS 17): Apple's ML-KEM and
+ML-DSA arrived in iOS 26, so there the vaults other than your personal one
+need iOS 26. The app says so once (a dialog) and for good in *Settings →
+Post-quantum*. Everything else works: your personal vault, its entries and
+passwords, syncing it, and accounts on this phone only. At a sync the other
+vaults are skipped and named in the summary (*Not synced (needs iOS 26): …*);
+that is not an error, and what this phone already has of them stays readable
+here. Sharing from such an iPhone, and putting a new account on a 5.0
+server from it (its sign-up carries the post-quantum keys), wait for iOS 26
+too. Once the iPhone has iOS 26, the next sync takes everything.
+
+- **Always on.** The 0.2 - 0.4 *Post-quantum protection* switch is gone:
+  *Settings → Post-quantum* is a status line. Your post-quantum keys are
+  published at the first sync with the server (or when the account is made
+  on it, or put on it), if they are not there yet. An account that had the
+  switch off still opens as it is.
+- **Only post-quantum wraps.** New vaults, sharing and **Change key** write
+  only the hybrid wrap (X25519 + ML-KEM-768), always signed twice (Ed25519 +
+  ML-DSA-65). Every change-log batch of yours gets its post-quantum seal at
+  the sync.
+- **Your vaults upgrade themselves.** A vault you own whose key is still
+  wrapped the classic way for someone gets a new, post-quantum key at your
+  sync by itself, once every member has post-quantum keys: the same as
+  **Change key**, and the sync summary names it (*New post-quantum key
+  for: …*). The *Upgrade to post-quantum* card in *Members* is gone.
+- **Signatures are required.** A vault key signed by someone whose
+  post-quantum keys this phone knows (you, once your keys are on the server,
+  or a contact whose keys it holds) must carry a valid post-quantum
+  signature, or it is refused. Keys from before that get theirs with their
+  signer's next sync, which adds it to every copy it signed.
+- **Activity.** A line is marked **· post-quantum** when its author's seal
+  checks it, **· not sealed yet** (muted, not an error) when its author has
+  post-quantum keys and the seal comes with their next sync, and
+  **· classic** when its author has no post-quantum keys on this phone
+  (**Check signatures** fetches them). Before iOS 26 no line is marked.
+- **Fingerprint v2.** The fingerprint now covers all four public keys
+  (X25519, Ed25519, ML-KEM-768, ML-DSA-65), in the same 6 × 4 digits, so
+  it reads differently from 0.x and 4.x. People you checked before stay
+  checked: their post-quantum keys were vouched for by the key you compared.
+  The fingerprint window says the number changed and suggests comparing once
+  more. (Before iOS 26 this iPhone cannot make its post-quantum keys and
+  shows the first fingerprint.)
+- **Sharing** needs post-quantum keys: an account without them (an app
+  older than 5.0 that never published them) cannot be added until it has
+  updated to 5.0 and synced once.
+- **Straight from any older version.** An iPhone that goes from 0.x
+  straight to 5.0 works: it reads the classic wraps it has, publishes its
+  keys, signs its old keys post-quantum, seals its lines and upgrades the
+  vaults it owns.
+
+Not changed: the Secret Key and recovery phrase stay at 128 bits (about 64
+bits against a quantum search, the class of AES-128); the Face ID key stays
+P-256 in the Secure Enclave, usable only on the unlocked phone.
+
+The sections below describe 0.2 - 0.4 as they were released; 5.0 replaced
+their switch and their *Upgrade* card as said above.
+
 ## New in 0.4: post-quantum seals on the change log
 
-**Needs iOS 26 or newer**, like 0.2 and 0.3. The same as SecretSpace 4.17 on
-the PC and Android 1.3, and it works together with them (the PC's
-DESIGN-PQC.md, step 2b).
+**Needed iOS 26 or newer**, like 0.2 and 0.3. The same as SecretSpace 4.17 on
+the PC and Android 1.3 (the PC's DESIGN-PQC.md, step 2b). In 5.0 every batch
+is sealed, with no switch.
 
 Every line of a vault's **Activity** is signed by the account that made it
 (Ed25519), so nobody can write a line under someone else's name. With
-**Post-quantum protection** on, your lines now also get a **seal**: at each
+**Post-quantum protection** on (always, from 5.0), your lines now also get a **seal**: at each
 sync, one **ML-DSA-65** signature over all of your lines that are not
 sealed yet (their ids and a hash of exactly what each line says).
 
@@ -38,13 +108,14 @@ sealed yet (their ids and a hash of exactly what each line says).
 
 ## New in 0.3: post-quantum signatures on vault keys
 
-**Needs iOS 26 or newer**, like 0.2's post-quantum protection. The same as
-SecretSpace 4.16 on the PC and Android 1.2, and it works together with them
-(the PC's DESIGN-PQC.md, step 2a).
+**Needed iOS 26 or newer**, like 0.2's post-quantum protection. The same as
+SecretSpace 4.16 on the PC and Android 1.2 (the PC's DESIGN-PQC.md, step 2a).
+In 5.0 the second signature is always written, and required where the
+signer's post-quantum keys are known (see above).
 
 Every copy of a vault key on the server carries its owner's signature, so a
 server cannot hand out a key of its own making. With **Post-quantum
-protection** on, that signature now comes twice: **Ed25519** as before and
+protection** on (always, from 5.0), that signature now comes twice: **Ed25519** as before and
 **ML-DSA-65** over the same thing, so it holds against a quantum forger too.
 
 - Written at new vaults, sharing and **Change key**, once your post-quantum
@@ -62,12 +133,12 @@ protection** on, that signature now comes twice: **Ed25519** as before and
 
 ## New in 0.2: post-quantum protection
 
-**Needs iOS 26 or newer** (Apple's ML-KEM and ML-DSA arrived in iOS 26; on
-older iOS the switch says so and stays off, and a vault key someone wrapped
-post-quantum cannot be opened there).
+**Needed iOS 26 or newer** (Apple's ML-KEM and ML-DSA arrived in iOS 26).
+In 5.0 there is no switch any more: post-quantum is always on, and before
+iOS 26 the vaults other than the personal one wait (see above).
 
-Settings → **Post-quantum protection** (off by default): turning it on
-publishes your account's post-quantum keys to your server (it needs
+In 0.2 - 0.4, Settings → **Post-quantum protection** (off by default): turning it on
+published your account's post-quantum keys to your server (it needs
 SecretSpace Server 2.6.0 Linux / 2.5.0 Windows or newer, which says `pq1`).
 From then on vault keys wrapped for you, and for every member who has such
 keys too, are wrapped with **X25519 and ML-KEM-768 together** (a "hybrid"
@@ -77,16 +148,17 @@ are derived from your keyset, so every device of the account has the same
 ones, and they are vouched for by your existing signing key (your
 fingerprint does not change) and by an ML-DSA-65 signature.
 
-Turn it on once every device of the account is updated: an older
-SecretSpace cannot open vault keys protected this way.
+It was to be turned on once every device of the account was updated: an
+older SecretSpace cannot open vault keys protected this way.
 
 - **Members** marks each member's copy of the key "post-quantum" or
   "classic".
-- **Upgrade to post-quantum**: for a vault you own, once everyone in it has
-  post-quantum keys, a card offers it. It is Change key: a new key, written
-  post-quantum for everyone. It is never done on its own.
+- **Upgrade to post-quantum** (0.2 - 0.4): for a vault you own, once everyone
+  in it had post-quantum keys, a card offered it. In 5.0 the card is gone: an
+  owner's sync does it by itself.
 - A contact whose published post-quantum keys do not check out is shown a
-  warning in the fingerprint dialog and gets the classic wrap.
+  warning in the fingerprint dialog (in 0.2 - 0.4 they got the classic wrap;
+  5.0 does not share with them until their keys check out).
 
 The same as the PC's 4.15.0 and Android 1.1.0 (the PC's DESIGN-PQC.md, step 1).
 
@@ -271,17 +343,21 @@ tested on Linux without a Mac or phone.
   Swift code made (`build/made-on-iphone.json`, written by `swift test`),
   and checks its post-quantum keys, both signatures on them, its hybrid
   wraps, its Ed25519 + ML-DSA-65 signatures on vault keys and its
-  post-quantum seals on a change log, with the PC's own `changelog` code
-  (`build/iphone-pq-made.json`).
+  post-quantum seals on a change log, with the PC's own `changelog` code,
+  and its 5.0 fingerprints v2 (`build/iphone-pq-made.json`).
 - The PC's post-quantum vector groups (`pq-vectors.json`: `pq_key_sigs`,
   `pq_change_seals`) are taken as they are, so the seal messages, line
-  hashes and which seals must (or must not) check are held to the PC's bytes.
+  hashes and which seals must (or must not) check are held to the PC's bytes;
+  5.0 added `fingerprint_v2`. Groups already in `vectors.json` stay byte for
+  byte as they are; a new one is only appended.
 - `tools/lab_server.py` starts a real SecretSpace Server over HTTPS with a
   certificate of its own, fills it from the PC's code (alice, bob, carol and
   more, with shared vaults), runs the tests against it, and lets them ask the
   PC's code to act in between (edit, sync, share, remove, describe, import,
   export; for the seals, `PqSealsTests` has PCs and phones seal and sync the
-  same vaults, each checking the other's seals). At the end the PC's code
+  same vaults, each checking the other's seals; for 5.0, `V5Tests` takes the
+  server, the PCs and the phone back to what 4.14 left and jumps straight to
+  5.0, and plays an iPhone before iOS 26). At the end the PC's code
   opens the account folder the Swift core
   wrote. Without it those tests are skipped. The app model's tests
   (`Tests/SecretSpaceModelTests`) use it too, as nora and jill: signing in,
