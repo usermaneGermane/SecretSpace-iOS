@@ -350,6 +350,8 @@ open class AccountServer {
         let trust = try pinned()
         var all: [(String, String)] = [("Authorization", "Bearer \(token)"),
                                        (Self.CLIENT_HEADER, "\(AppVersion.PLATFORM)/\(AppVersion.VERSION)")]
+        // A header given here replaces the default of the same name (sent once).
+        all.removeAll { name, _ in headers.keys.contains { $0.caseInsensitiveCompare(name) == .orderedSame } }
         all += headers.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
         var payload: Data? = nil
         if let body {
