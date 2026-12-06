@@ -5,8 +5,8 @@ Open what the Swift port made, with the PC client's own code.
     py -3 tools/check_on_pc.py <SecretSpace-Client-Windows>/sourceFiles [made-on-iphone.json [iphone-pq-made.json]]
 
 Also the post-quantum keys, hybrid wraps, (step 2a) key_sig_pq
-signatures on vault keys and (step 2b) change-log seals made on the
-iPhone's core.
+signatures on vault keys, (step 2b) change-log seals and (5.0) the
+fingerprints v2 made on the iPhone's core.
 """
 import base64
 import json
@@ -134,6 +134,15 @@ for n, a in enumerate(pq_made["accounts"]):
     checks[f"seal {n}: merge_seals keeps both, no problems"] = (
         changelog.merge_seals(seals[::-1], log=lines) == changelog.seals_of({"change_seals": seals}) == seals
         and changelog.seal_problems(lines, seals, vault_hex, lambda who: mldsa_key) == [])
+
+# -- 5.0 (DESIGN-PQC.md §14 item 6): the fingerprint v2 the phone reads out, as the PC's code makes it
+for n, a in enumerate(pq_made["accounts"]):
+    ks = a["keyset"]
+    checks[f"fingerprint {n}: v2 is the PC's own_fingerprint"] = a["fingerprint_v2"] == ac.own_fingerprint(ks)
+    checks[f"fingerprint {n}: v2 over all four public keys (fingerprint_v2)"] = a["fingerprint_v2"] == ac.fingerprint_v2(
+        ac.public_key_of(ks), ac.signing_key_of(ks), ac.mlkem_public_of(ks), ac.mldsa_public_of(ks))
+    checks[f"fingerprint {n}: v1 (4.x) is the PC's, and differs"] = a["fingerprint_v1"] == ac.fingerprint(
+        ac.public_key_of(ks) + ac.signing_key_of(ks)) != a["fingerprint_v2"]
 
 for name, ok in checks.items():
     print(("PASS " if ok else "FAIL ") + name)

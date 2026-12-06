@@ -243,11 +243,13 @@ v.update(make_pq_vectors.groups())
 with open(os.path.join(sys.argv[1], "tests", "fixtures", "pq-vectors.json"), encoding="utf-8") as f:
     v.update({k: g for k, g in json.load(f).items() if k != "source"})
 # The groups this file already holds stay byte for byte as they are (their
-# random parts would otherwise change on every run); missing ones are added.
-# Delete the file to make every group anew.
+# random parts would otherwise change on every run); missing ones are added
+# at the end (5.0: fingerprint_v2), so the file only grows. Delete the file
+# to make every group anew.
 if os.path.exists(OUT):
     with open(OUT, encoding="utf-8") as f:
-        v.update(json.load(f))
+        held = json.load(f)
+    v = {**held, **{k: g for k, g in v.items() if k not in held}}
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 with open(OUT, "w", encoding="utf-8", newline="\n") as f:

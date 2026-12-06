@@ -147,7 +147,7 @@ struct MembersScreen: View {
                     Card {
                         HStack {
                             VStack(alignment: .leading, spacing: 0) {
-                                SectionLabel("Your fingerprint")
+                                SectionLabel(members.ownFingerprintLabel)
                                 Text((try? open.account.fingerprint) ?? "").font(Typo.mono).foregroundStyle(look.text)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -173,17 +173,8 @@ struct MembersScreen: View {
                     } else {
                         Muted("Asking the server…")
                     }
-                    if members.showsUpgrade {
-                        Gap()
-                        Card {
-                            SectionLabel("Post-quantum")
-                            Text(MembersModel.upgradeNote).font(Typo.body).foregroundStyle(look.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Gap(Sp.s)
-                            MainButton("Upgrade to post-quantum", wide: true) { members.ask = .upgrade }
-                                .disabled(model.busy != nil)
-                        }
-                    }
+                    // (5.0: no "Upgrade to post-quantum" card any more; an owner's sync upgrades the vault by itself,
+                    // owner decision U.)
                     if members.isOwner {
                         Gap()
                         MainButton("Add a person", wide: true) { members.ask = .add }.disabled(model.busy != nil)
@@ -208,7 +199,8 @@ struct MembersScreen: View {
                 members.lookUp(who.trimmingCharacters(in: .whitespaces), role: role)
             }
         case .fingerprint(let keys, let role)?:
-            FingerprintDialog(keys: keys, sharing: role != nil, dismiss: { members.ask = nil }) {
+            FingerprintDialog(keys: keys, note: members.fingerprintNote(keys), sharing: role != nil,
+                              dismiss: { members.ask = nil }) {
                 members.confirmFingerprint(keys, role: role)
             }
         case .role(let who, let current)?:
@@ -219,9 +211,6 @@ struct MembersScreen: View {
         case .changeKey?:
             ConfirmDialog("Change the vault's key", text: members.changeKeyText, action: "Change key", danger: false,
                           dismiss: { members.ask = nil }) { members.changeKey() }
-        case .upgrade?:
-            ConfirmDialog("Upgrade to post-quantum", text: members.upgradeText, action: "Upgrade", danger: false,
-                          dismiss: { members.ask = nil }) { members.upgradeKey() }
         }
     }
 }
@@ -280,6 +269,8 @@ private struct AddPersonDialog: View {
 /// The one check that keeps a dishonest server out: they read their fingerprint, and it must be this one.
 private struct FingerprintDialog: View {
     let keys: AccountSync.ContactKeys
+    /// What changed in 5.0 (fingerprint v2), or that they have no post-quantum keys yet.
+    let note: String
     let sharing: Bool
     let dismiss: () -> Void
     let yes: () -> Void
@@ -302,6 +293,8 @@ private struct FingerprintDialog: View {
             Text(keys.fingerprint).font(Typo.mono).foregroundStyle(look.green)
             Gap(Sp.s)
             Muted(t.note, Typo.caption)
+            Gap(Sp.xs)
+            Muted(note, Typo.caption)
         } buttons: {
             QuietButton("It is different", action: dismiss)
             MainButton(t.yes, action: yes)
@@ -348,10 +341,11 @@ struct ActivityScreen: View {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         Card(padding: Sp.m) {
                             Text(Times.long(row.at)).font(Typo.caption).foregroundStyle(look.muted)
-                            // "· post-quantum": also checked by the author's ML-DSA-65 seal (step 2b)
+                            // The author's ML-DSA-65 seal (5.0): checked, still to come with their next sync (muted,
+                            // never bad), or no PQ keys.
                             Text(AppModel.activityLine(row)).font(Typo.body)
                                 .foregroundStyle(row.state == Changelog.BAD ? look.danger : row.state == Changelog.UNKNOWN
-                                                 ? look.warn : look.text)
+                                                 ? look.warn : AppModel.activityMuted(row) ? look.muted : look.text)
                             if let note = AppModel.activityNote(row) {
                                 Text(note).font(Typo.small).foregroundStyle(row.state == Changelog.BAD ? look.danger : look.warn)
                             }

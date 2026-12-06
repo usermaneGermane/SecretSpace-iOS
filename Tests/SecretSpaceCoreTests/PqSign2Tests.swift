@@ -10,20 +10,22 @@ private typealias ac = AccountCrypto
 /// tests/test_pq2.py and Android's PqSign2Test, against the real server
 /// (tools/lab_server.py).
 ///
-/// - written at create, share, Change key and set-key-sig when this account's
-///   PQ is ready (switch on, keys published, iOS 26) AND the server has "pq2";
+/// - written at create, share, Change key and set-key-sig (5.0: always, on
+///   iOS 26; the server refuses a wrapped key without it);
 /// - checked whenever a vault key is taken: present -> it must verify with
 ///   the signer's checked ML-DSA key, or the key is refused (and before
 ///   iOS 26, where it cannot be checked, it is refused too); missing ->
-///   Ed25519 alone, as before (the transition);
-/// - back-filled during sync onto the copies this account signed before its
-///   PQ was ready.
+///   refused when the signer's PQ keys are known here (V5Tests), else
+///   Ed25519 alone (the back-fill window);
+/// - back-filled during sync onto the copies this account signed before it
+///   had PQ keys. Such copies are made here by taking key_sig_pq off the
+///   server's files (strip_pq_sigs), as a server from before 4.16 left them.
 ///
 /// Both ways: what the phone signs is checked by the PC's code (the PCs take
 /// those keys, and "pq_signed_by" runs the PC's verify_pq), and the phone
 /// takes or refuses what PCs signed. A dishonest server is played by editing
-/// its files (members_put, record_put), as the PC's tests do; an older server
-/// by a `Stand` that hides "pq2" from /health or rewrites /members.
+/// its files (members_put, record_put), as the PC's tests do, or by a
+/// `Stand` that rewrites /members or what is sent.
 final class PqSign2Tests: XCTestCase {
     private static let v: JSON = {
         let url = Bundle.module.url(forResource: "vectors", withExtension: "json")!
@@ -48,7 +50,7 @@ final class PqSign2Tests: XCTestCase {
         return open
     }
 
-    /// The same account signed in on another, new phone (its switch: off there).
+    /// The same account signed in on another, new phone.
     private func anotherPhone(_ who: String) throws -> AccountSync.SignedIn {
         let made = kits[who]!
         let store = AccountStore(tempDir("pq2-\(who)-b"), secrets: cheap)
@@ -65,25 +67,18 @@ final class PqSign2Tests: XCTestCase {
         return try work(s)
     }
 
-    /// The server as it is, but `hidePq2` drops "pq2" from /health (an older
-    /// server) and `members` rewrites /members (a lying one). Every call is
-    /// kept in `sent`: (method, path, body).
+    /// The server as it is, but `members` rewrites /members (a lying one) and
+    /// `noRotatePq` sends a rotate without `key_sigs_pq` (as an app without
+    /// step 2a would). Every call is kept in `sent`: (method, path, body).
     private final class Stand: AccountServer {
-        let hidePq2: Bool
         let membersChange: ((JSON) -> JSON)?
+        let noRotatePq: Bool
         var sent: [(String, String, JSON?)] = []
 
-        init(hidePq2: Bool = false, members: ((JSON) -> JSON)? = nil) throws {
-            self.hidePq2 = hidePq2
+        init(members: ((JSON) -> JSON)? = nil, noRotatePq: Bool = false) throws {
             membersChange = members
+            self.noRotatePq = noRotatePq
             try super.init(Lab.url, caFile: Lab.ca)
-        }
-
-        override func health() throws -> JSON {
-            let found = try super.health()
-            if !hidePq2 { return found }
-            let features = (found["features"]?.arrayValue ?? []).filter { $0.stringValue != AccountServer.FEATURE_PQ2 }
-            return found.with(("features", .array(features)))
         }
 
         override func members(_ vaultId: String) throws -> JSON {
@@ -93,8 +88,9 @@ final class PqSign2Tests: XCTestCase {
 
         override func request(_ method: String, _ path: String, _ body: JSON? = nil,
                               headers: [String: String] = [:]) throws -> JSON {
-            sent.append((method, path, body))
-            return try super.request(method, path, body, headers: headers)
+            let out = noRotatePq && path.hasSuffix("/rotate") ? body?.without("key_sigs_pq") : body
+            sent.append((method, path, out))
+            return try super.request(method, path, out, headers: headers)
         }
 
         /// Every call that carries or adds a post-quantum key signature.
@@ -155,6 +151,15 @@ final class PqSign2Tests: XCTestCase {
 
     private func pcSites(_ who: String, _ vault: String) -> [String] { Lab.sitesIn(Lab.pcVaults(who)[vault]) }
 
+    /// The copies as SecretSpace before 4.16 left them: no key_sig_pq.
+    private func stripPqSigs(_ vaultId: String) { Lab.pc("strip_pq_sigs", ["vault": vaultId]) }
+
+    /// This phone forgets `who`'s PQ keys (as one that met them before they had any), keeping the rest.
+    private func forgetPqKeys(_ open: OpenAccount, _ who: String) throws {
+        let seen = open.account.contact(who)!
+        try open.account.rememberContact(who, seen.publicKey, seen.signingKey, seen.verified)
+    }
+
     private func sites(_ account: Account, _ vaultId: String) throws -> [String] {
         SecretSpaceCoreTests.sites(Entries.accountsOf(try account.vaultFile(vaultId).load()))
     }
@@ -212,9 +217,6 @@ final class PqSign2Tests: XCTestCase {
         let a = try phone("ik2a2")
         let hex = String(repeating: "ab", count: 16)
         let wrap = try a.account.wrapForSelf(ac.newVaultKey(), try hex.fromHex(), pq: false)
-        XCTAssertEqual(try session(a) { try AccountSync.signKeyPq(a.account, $0, hex, 2, "bob", wrap) }, "",
-                       "none while the switch is off")
-        try a.setPqProtection(true)
         let sig = try session(a) { try AccountSync.signKeyPq(a.account, $0, hex, 2, "bob", wrap) }
         let message = try AccountSync.keyMessage(hex, 2, "bob", wrap, "ik2a2")
         XCTAssertTrue(ac.verifyPq(try ac.mldsaPublicOf(a.account.keyset), message, sig))
@@ -226,7 +228,6 @@ final class PqSign2Tests: XCTestCase {
     func testCreateIsDualSignedWhenPqIsReady() throws {
         try Lab.need()
         let a = try phone("ik2a3")
-        try a.setPqProtection(true)
         let box = try a.createVault("Box")
         try a.add(box, "Bank", "me", "b4nk")
         try Lab.sync(a)
@@ -240,31 +241,19 @@ final class PqSign2Tests: XCTestCase {
         XCTAssertEqual(pcSites("ik2a3", "Box"), ["Bank"])
     }
 
-    func testNothingPostQuantumIsSignedWhileTheSwitchIsOff() throws {
-        try Lab.need()
-        let a = try phone("ik2a4")
-        let spy = try Stand()
-        let box = try a.createVault("Box")
-        try session(a, spy) { try AccountSync.reconcileVaults(a.account, $0) }
-        try session(a, spy) { try AccountSync.reconcileVaults(a.account, $0) }
-        XCTAssertEqual(pqSigOf(box, "ik2a4"), "")
-        XCTAssertEqual(spy.pqSigCalls(), [])
-    }
-
-    /// The phone signs Change key; the member's PC, which trusted the phone's account before PQ, takes it.
+    /// The phone signs Change key; the member's PC takes it.
     func testShareAndChangeKeyAreDualSignedAndTheMemberTakesThem() throws {
         try Lab.need()
         let a = try phone("ik2a5")
         pcAccount("ik2b5")
         let vault = try team(a, "ik2b5")
-        XCTAssertEqual(pcSites("ik2b5", "Team"), ["Router"])              // bob trusts the phone's account, no PQ
-        try a.setPqProtection(true)
+        XCTAssertEqual(pcSites("ik2b5", "Team"), ["Router"])
         try a.changeKey(vault)
         for member in ["ik2a5", "ik2b5"] {
             XCTAssertTrue(try pqSignedBy(vault, member, a.account.keyset), member)
             XCTAssertEqual(pcSays(vault, member, "ik2a5")["pq"] as? Bool, true, member)
         }
-        // bob's PC looks the phone account's PQ keys up (checked by its pinned signing key) and takes the new key
+        // bob's PC checks it with the phone account's PQ keys (checked by its pinned signing key) and takes it
         XCTAssertEqual(pcSites("ik2b5", "Team"), ["Router"])
         XCTAssertEqual(membersFile(vault)["key_generation"] as? Int, 1)
     }
@@ -277,6 +266,7 @@ final class PqSign2Tests: XCTestCase {
         pcTeam("ik2a6", "ik2b6")
         try Lab.sync(b)
         let vault = idOf(b, "Team")
+        try forgetPqKeys(b, "ik2a6")                          // as a phone that met alice before she had PQ keys
         XCTAssertNil(b.account.contact("ik2a6")!.mldsaPublic)
         let alice = Lab.pc("pq_on", ["who": "ik2a6"])
         Lab.pc("change_key", ["who": "ik2a6", "name": "Team"])
@@ -300,7 +290,6 @@ final class PqSign2Tests: XCTestCase {
         XCTAssertEqual(try sites(b.account, vault), ["Router"])
         XCTAssertEqual(b.account.contact("ik2a7")!.mldsaPublic.map { ac.b64($0) }, alice["mldsa_public"] as? String)
         // the phone's share, taken by a PC on first sight of the phone's account
-        try b.setPqProtection(true)
         pcAccount("ik2c7")
         let mine = try b.createVault("Mine")
         try b.add(mine, "Printer", "me", "pr1nt")
@@ -314,32 +303,13 @@ final class PqSign2Tests: XCTestCase {
     func testASecondDeviceOfTheAccountTakesItsDualSignedVault() throws {
         try Lab.need()
         let a = try phone("ik2a8")
-        try a.setPqProtection(true)
         let box = try a.createVault("Box")
         try a.add(box, "Bank", "me", "b4nk")
         try Lab.sync(a)
         XCTAssertTrue(try pqSignedBy(box, "ik2a8", a.account.keyset))
         let other = try anotherPhone("ik2a8").account
-        XCTAssertFalse(other.pqEnabled)
+        XCTAssertTrue(other.pqEnabled)
         XCTAssertEqual(try sites(other, box), ["Bank"])
-    }
-
-    func testAServerWithoutPq2GetsNoPqSignatures() throws {
-        try Lab.need()
-        let a = try phone("ik2a9")
-        pcAccount("ik2b9")
-        try a.setPqProtection(true)
-        let old = try Stand(hidePq2: true)
-        let vault = try a.createVault("Team")
-        try a.add(vault, "Router", "me", "r0uter")
-        try session(a, old) { try AccountSync.reconcileVaults(a.account, $0) }
-        let keys = try a.lookUp("ik2b9")
-        try session(a, old) { try AccountSync.shareVault(a.account, $0, vault, keys, AccountStore.ROLE_EDITOR) }
-        try session(a, old) { try AccountSync.changeKey(a.account, $0, vault, a.data[vault]!) }
-        XCTAssertEqual(old.pqSigCalls(), [])
-        for member in ["ik2a9", "ik2b9"] { XCTAssertEqual(pqSigOf(vault, member), "", member) }
-        // the hybrid wraps of step 1 still happen (pq1)
-        XCTAssertEqual(ac.wrapKind(entry(vault, "ik2a9")["wrapped_key"] as! String), "pq")
     }
 
     func testAnOldVaultSignedNowGetsBothSignatures() throws {
@@ -348,7 +318,6 @@ final class PqSign2Tests: XCTestCase {
         let old = try a.createVault("Old")
         try Lab.sync(a)
         editEntry(old, "ik2a10") { e in for k in ["key_sig", "key_signer", "key_sig_pq"] { e.remove(k) } }
-        try a.setPqProtection(true)
         try Lab.sync(a)                                         // set-key-sig with key_sig_pq
         XCTAssertEqual(entry(old, "ik2a10")["key_signer"] as? String, "ik2a10")
         XCTAssertTrue(try pqSignedBy(old, "ik2a10", a.account.keyset))
@@ -358,7 +327,6 @@ final class PqSign2Tests: XCTestCase {
     /// The phone's vault Box with a secret, dual-signed on the server.
     private func dual(_ who: String) throws -> (OpenAccount, String) {
         let a = try phone(who)
-        try a.setPqProtection(true)
         let box = try a.createVault("Box")
         try a.add(box, "Bank", "me", "b4nk")
         try Lab.sync(a)
@@ -386,7 +354,8 @@ final class PqSign2Tests: XCTestCase {
         XCTAssertEqual(try sites(try anotherPhone("ik2a11").account, box), ["Bank"])
     }
 
-    func testAMissingPqSignatureIsTakenOnEd25519Alone() throws {
+    /// A new phone has not seen its account's PQ keys on the server yet: the back-fill window (V5Tests has the refusal).
+    func testAMissingPqSignatureIsTakenOnEd25519AloneInTheWindow() throws {
         try Lab.need()
         let (_, box) = try dual("ik2a12")
         setPqSig(box, "ik2a12", "")
@@ -407,8 +376,9 @@ final class PqSign2Tests: XCTestCase {
             }
             XCTAssertTrue(e?.message.contains("needs iOS 26") == true, e?.message ?? "")
             XCTAssertEqual(try AccountSync.checkKey(a.account, s, there, "Box"), "ik2a28")
+            // (in the back-fill window: this device has not seen its own PQ keys on the server yet)
             XCTAssertEqual(try AccountSync.checkKey(a.account, s, there.with(("key_sig_pq", .string(""))), "Box",
-                                                    pqAvailable: false), "ik2a28")
+                                                    ownPqKnown: false, pqAvailable: false), "ik2a28")
         }
     }
 
@@ -458,25 +428,30 @@ final class PqSign2Tests: XCTestCase {
         Lab.pc("record_put", ["who": "ik2a15", "fields": fields])
         setPqSig(vault, "ik2b15", try ac.signPq(fake, try messageFor(vault, "ik2b15")))
         let held = b.account.vaultRecord(vault).int("key_generation")
+        let real = b.account.contact("ik2a15")!.mldsaPublic
+        XCTAssertNotNil(real)
         assertThrows(KeyNotTrusted.self) { try Lab.sync(b) }
         XCTAssertEqual(b.account.vaultRecord(vault).int("key_generation"), held)
-        XCTAssertNil(b.account.contact("ik2a15")!.mldsaPublic)
+        XCTAssertEqual(b.account.contact("ik2a15")!.mldsaPublic, real)
     }
 
-    func testAnOldStyleRotateLeavesNoStalePqSignature() throws {
+    func testARotateWithoutPqSignaturesIsRefusedAndChangesNothing() throws {
         try Lab.need()
         let a = try phone("ik2a16")
         pcAccount("ik2b16")
         let vault = try team(a, "ik2b16")
         XCTAssertEqual(pcSites("ik2b16", "Team"), ["Router"])
-        try a.setPqProtection(true)
         try a.changeKey(vault)
         XCTAssertTrue(try pqSignedBy(vault, "ik2b16", a.account.keyset))
-        // A rotate without key_sigs_pq (an app without step 2a, here: one that does not see pq2).
-        try session(a, try Stand(hidePq2: true)) { try AccountSync.changeKey(a.account, $0, vault, a.data[vault]!) }
-        for member in ["ik2a16", "ik2b16"] { XCTAssertEqual(pqSigOf(vault, member), "", member) }
-        XCTAssertEqual(pcSites("ik2b16", "Team"), ["Router"])           // Ed25519 alone: taken
-        XCTAssertEqual(membersFile(vault)["key_generation"] as? Int, 2)
+        let before = membersFile(vault)
+        // A rotate without key_sigs_pq (an app without step 2a). 5.0 refuses it.
+        let old = try Stand(noRotatePq: true)
+        let e = assertThrows(SyncError.self) {
+            try self.session(a, old) { try AccountSync.changeKey(a.account, $0, vault, a.data[vault]!) }
+        }
+        XCTAssertTrue(e?.message.contains("post-quantum signature") == true, e?.message ?? "")
+        XCTAssertTrue(old.sent.contains { $0.1.hasSuffix("/rotate") })
+        assertPy(membersFile(vault), before)
     }
 
     // ===================================================================== D. back-fill
@@ -491,8 +466,8 @@ final class PqSign2Tests: XCTestCase {
         Lab.pc("share", ["who": "ik2b17", "name": "Theirs", "to": "ik2a17", "role": AccountStore.ROLE_EDITOR])
         try Lab.sync(a)
         let theirs = idOf(a, "Theirs")
-        XCTAssertEqual(pqSigOf(mine, "ik2a17"), "")
-        try a.setPqProtection(true)
+        stripPqSigs(mine)
+        stripPqSigs(theirs)
         let spy = try Stand()
         try session(a, spy) { try AccountSync.reconcileVaults(a.account, $0) }
         XCTAssertEqual(spy.sent.filter { $0.1.hasSuffix("/key-sig-pq") }.map { "\($0.1) \($0.2?.text("member") ?? "")" },
@@ -505,22 +480,23 @@ final class PqSign2Tests: XCTestCase {
         let again = try Stand()
         try session(a, again) { try AccountSync.reconcileVaults(a.account, $0) }
         XCTAssertEqual(again.pqSigCalls(), [])
-        // and the account's other devices take the back-filled key
+        // bob back-fills the copy he signed with his own next sync, and the account's other devices take both
+        // (5.0 requires the signature, since bob's PQ keys are known)
+        Lab.pc("sync", ["who": "ik2b17"])
+        XCTAssertEqual(pcSays(theirs, "ik2a17", "ik2b17")["pq"] as? Bool, true)
         XCTAssertEqual(Set(try anotherPhone("ik2a17").account.vaultIds()), Set(a.account.vaultIds()))
     }
 
-    func testBackFillWaitsForPqReadyAndPq2() throws {
+    func testBackFillRunsAtEverySync() throws {
         try Lab.need()
         let a = try phone("ik2a18")
         let mine = try a.createVault("Mine")
         try Lab.sync(a)
-        try Lab.sync(a)                                         // switch off
-        XCTAssertEqual(pqSigOf(mine, "ik2a18"), "")
-        try a.setPqProtection(true)
-        try session(a, try Stand(hidePq2: true)) { try AccountSync.reconcileVaults(a.account, $0) }
-        XCTAssertEqual(pqSigOf(mine, "ik2a18"), "")
-        try Lab.sync(a)
-        XCTAssertTrue(try pqSignedBy(mine, "ik2a18", a.account.keyset))
+        for _ in 0..<2 {
+            stripPqSigs(mine)
+            try Lab.sync(a)
+            XCTAssertTrue(try pqSignedBy(mine, "ik2a18", a.account.keyset))
+        }
     }
 
     func testBackFillSignsOnlyTheKeyThisDeviceHolds() throws {
@@ -528,7 +504,7 @@ final class PqSign2Tests: XCTestCase {
         let a = try phone("ik2a19")
         let mine = try a.createVault("Mine")
         try Lab.sync(a)
-        try a.setPqProtection(true)                             // publishes, no sync
+        stripPqSigs(mine)
         let acct = a.account
         try session(a) { s in
             let there = try meVault(s, mine)
@@ -555,7 +531,8 @@ final class PqSign2Tests: XCTestCase {
         XCTAssertTrue(try pqSignedBy(mine, "ik2a19", acct.keyset))
     }
 
-    /// The phone's vault Team shared with dave and erin (PCs) while its PQ was off; dave has fetched it, erin not.
+    /// The phone's vault Team shared with dave and erin (PCs) before it had PQ keys (the server's copies without
+    /// key_sig_pq); dave has fetched it, erin not.
     private func sharedBeforePq(_ n: Int) throws -> (OpenAccount, String, [String]) {
         let names = ["ik2a\(n)", "ik2d\(n)", "ik2e\(n)"]
         let a = try phone(names[0])
@@ -563,6 +540,7 @@ final class PqSign2Tests: XCTestCase {
         pcAccount(names[2])
         let vault = try team(a, names[1], names[2])
         Lab.pc("sync", ["who": names[1]])
+        stripPqSigs(vault)
         for member in names { XCTAssertEqual(pqSigOf(vault, member), "", member) }
         return (a, vault, names)
     }
@@ -571,7 +549,6 @@ final class PqSign2Tests: XCTestCase {
         try Lab.need()
         let (a, vault, names) = try sharedBeforePq(20)
         let (me, dave, erin) = (names[0], names[1], names[2])
-        try a.setPqProtection(true)
         let spy = try Stand()
         try session(a, spy) { try AccountSync.reconcileVaults(a.account, $0) }
         XCTAssertEqual(spy.posted(), names.sorted())
@@ -599,7 +576,7 @@ final class PqSign2Tests: XCTestCase {
         try Lab.sync(a)
         let vault = idOf(a, "Daves")
         try a.share(vault, try a.lookUp("ik2e21"), AccountStore.ROLE_EDITOR)    // the phone signs erin's
-        try a.setPqProtection(true)
+        stripPqSigs(vault)
         let spy = try Stand()
         try session(a, spy) { try AccountSync.reconcileVaults(a.account, $0) }
         XCTAssertEqual(spy.posted(), ["ik2e21"])
@@ -622,7 +599,6 @@ final class PqSign2Tests: XCTestCase {
                 return m.with(("signed", signed.with(("wrapped_key", .string(otherWrap)))))
             }
         })
-        try a.setPqProtection(true)
         try session(a, liar) { try AccountSync.reconcileVaults(a.account, $0) }
         XCTAssertEqual(liar.posted(), [names[0], erin].sorted())
         XCTAssertEqual(pqSigOf(vault, dave), "")
@@ -639,7 +615,6 @@ final class PqSign2Tests: XCTestCase {
                 return m.with(("signed", signed.with(("wrapped_key", .string("not base64 !")))))
             }
         })
-        try a.setPqProtection(true)
         try session(a, liar) { try AccountSync.reconcileVaults(a.account, $0) }      // does not stop
         XCTAssertEqual(liar.posted(), [names[0], erin].sorted())
         XCTAssertEqual(pqSigOf(vault, dave), "")
@@ -661,7 +636,6 @@ final class PqSign2Tests: XCTestCase {
                 ])))
             }
         })
-        try a.setPqProtection(true)
         try session(a, liar) { try AccountSync.reconcileVaults(a.account, $0) }
         XCTAssertEqual(liar.posted(), names.sorted())
         XCTAssertTrue(try pqSignedBy(vault, me, a.account.keyset))
@@ -673,7 +647,6 @@ final class PqSign2Tests: XCTestCase {
         let liar = try Stand(members: { listing in
             listing.with(("key_generation", .int(Int64((listing.int("key_generation") ?? 0) + 1))))
         })
-        try a.setPqProtection(true)
         try session(a, liar) { try AccountSync.reconcileVaults(a.account, $0) }
         XCTAssertEqual(liar.posted(), [names[0]])
     }
@@ -682,7 +655,6 @@ final class PqSign2Tests: XCTestCase {
         try Lab.need()
         let (a, vault, names) = try sharedBeforePq(25)
         let liar = try Stand(members: { listing in self.eachMember(listing) { $0.without("signed") } })
-        try a.setPqProtection(true)
         try session(a, liar) { try AccountSync.reconcileVaults(a.account, $0) }
         XCTAssertEqual(liar.posted(), [names[0]])
         XCTAssertTrue(try pqSignedBy(vault, names[0], a.account.keyset))
@@ -693,7 +665,6 @@ final class PqSign2Tests: XCTestCase {
         try Lab.need()
         let a = try phone("ik2a26")
         let b = try phone("ik2b26")
-        try a.setPqProtection(true)
         let vault = try a.createVault("Team")
         try Lab.sync(a)
         try a.share(vault, try a.lookUp("ik2b26"), AccountStore.ROLE_EDITOR)

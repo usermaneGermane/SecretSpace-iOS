@@ -118,19 +118,27 @@ private struct ServerSettings: View {
     }
 }
 
-/// Settings → Post-quantum (DESIGN-PQC.md, owner decision D1): off by default;
-/// turning it on publishes the account's post-quantum keys (needs a server
-/// with pq1, and iOS 26 or newer). A refusal stays in view in place of the line under it.
+/// Settings → Post-quantum: a status line (SecretSpace 5.0, DESIGN-PQC.md §14
+/// item 1; the 0.2 - 0.4 switch is gone: post-quantum is always on). Before
+/// iOS 26 it says for good that vaults other than the personal one need iOS 26
+/// (owner decision I).
 private struct PqSettings: View {
     let model: AppModel
+    @Environment(\.look) private var look
 
     var body: some View {
         let _ = model.version
         Card {
             SectionLabel("Post-quantum")
-            SwitchRow("Post-quantum protection", detail: model.pqHint,
-                      on: Binding(get: { model.pqOn }, set: { model.setPqProtection($0) }),
-                      enabled: model.busy == nil && (model.pqOn || model.pqCanSwitch))
+            HStack(alignment: .center, spacing: Sp.m) {
+                VStack(alignment: .leading, spacing: Sp.xs) {
+                    Text("Post-quantum protection").font(Typo.bodyBold).foregroundStyle(look.text)
+                    Muted(model.pqHint, Typo.small)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(model.pqStatus).font(Typo.bodyBold)
+                    .foregroundStyle(AccountCrypto.pqAvailable ? look.green : look.warn)
+            }
             Gap(Sp.xs)
             Muted(AppModel.pqAbout, Typo.caption)
         }

@@ -5,6 +5,23 @@ import SecretSpaceCore
 import SecretSpaceModel
 import SecretSpaceUI
 
+/// SecretSpace 5.0 before iOS 26 (owner decision I, DESIGN-PQC.md §14): said
+/// once on this phone, remembered when dismissed; Settings -> Post-quantum
+/// says it for good.
+struct Ios26Notice: View {
+    let model: AppModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.ios26NoticeTitle, dismiss: nil) {
+            Text(AppModel.ios26NoticeText).font(Typo.body).foregroundStyle(look.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        } buttons: {
+            MainButton("OK") { model.dismissIos26Notice() }
+        }
+    }
+}
+
 /// The main list (Android's VaultScreen): the account and what is done to
 /// all of it, the vault picked (or all of them), search, "+", the order, the entries.
 struct VaultScreen: View {
@@ -72,6 +89,8 @@ struct VaultScreen: View {
             .background(look.bg)
             .modifier(ImportFlow(model: model, vaultId: listing.current.id, vaultName: listing.current.name, active: $importing))
             .modifier(ExportFlow(model: model, vaultId: listing.current.id, vaultName: listing.current.name, active: $exporting))
+            // Before iOS 26, once on this phone (owner decision I): vaults other than the personal one need iOS 26.
+            .dialog(model.showsIos26Notice) { Ios26Notice(model: model) }
         }
     }
 

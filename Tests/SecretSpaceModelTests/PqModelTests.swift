@@ -3,10 +3,11 @@ import XCTest
 @testable import SecretSpaceCore
 @testable import SecretSpaceModel
 
-/// Post-quantum protection on the screens (DESIGN-PQC.md, owner decisions D1
-/// and D2): the Settings switch and the line under it, the Members marks, and
-/// the fingerprint dialog's warning (Android's More.kt PqSettings, Members.kt
-/// memberDetail; the PC's sharing_ui.member_detail and dialogs.pq_hint).
+/// Post-quantum protection on the screens (DESIGN-PQC.md; 5.0, §14): the
+/// Settings status line, the Members marks, and the fingerprint dialog's
+/// warning (Android's More.kt PqSettings, Members.kt memberDetail; the PC's
+/// sharing_ui.member_detail and dialogs.pq_hint). V5ModelTests has the rest
+/// of 5.0 on the screens.
 final class PqModelTests: XCTestCase {
     private func member(_ role: String, me: Bool, verified: Bool, wrap: String) -> AccountSync.Member {
         AccountSync.Member(username: "x", role: role, addedBy: "", addedAt: "", me: me, verified: verified, wrap: wrap)
@@ -31,32 +32,21 @@ final class PqModelTests: XCTestCase {
                                            mldsaPublic: nil,
                                            pqWarning: "The server's post-quantum keys for “bob” do not check out; they were ignored.")
         XCTAssertEqual(MembersModel.fingerprintTexts(keys, sharing: true).pqWarning,
-                       "The server's post-quantum keys for “bob” do not check out; they were ignored. The vault key goes " +
-                       "to them the classic way.")
+                       "The server's post-quantum keys for “bob” do not check out; they were ignored.")
         let fine = AccountSync.ContactKeys(username: "bob", publicKey: Data(count: 32), signingKey: Data(count: 32),
                                            fingerprint: "0000", status: "new", verified: false, mlkemPublic: nil,
                                            mldsaPublic: nil, pqWarning: "")
         XCTAssertNil(MembersModel.fingerprintTexts(fine, sharing: true).pqWarning)
     }
 
-    /// Settings on an account on this phone only: the choice is kept, for when it goes on a server.
-    func testTheSwitchIsOffByDefaultAndKeptOnAPhoneOnlyAccount() throws {
+    /// Settings on an account on this phone only (5.0): a status line, always on; its keys go up with it.
+    func testSettingsSaysAlwaysOnForAPhoneOnlyAccount() throws {
         guard AccountCrypto.pqAvailable else { throw XCTSkip("no ML-KEM / ML-DSA before iOS 26 / macOS 26") }
         let phone = Phone("pq-switch")
         makeLocalAccount(phone)
         let m = phone.model
-        XCTAssertFalse(m.pqOn)
-        XCTAssertTrue(m.pqCanSwitch)
-        XCTAssertEqual(m.pqHint, "Off. Turn it on once every device of this account is updated: an older SecretSpace " +
-                       "cannot open vault keys protected this way.")
-        m.setPqProtection(true)
-        XCTAssertTrue(m.pqOn)
-        XCTAssertFalse(m.pqPublishing)
-        XCTAssertNil(m.pqRefused)
-        XCTAssertEqual(m.pqHint, "On. Your keys are published when this account goes on a server.")
-        m.setPqProtection(false)
-        XCTAssertFalse(m.pqOn)
-        XCTAssertTrue(m.pqHint.hasPrefix("Off."))
+        XCTAssertEqual(m.pqStatus, "On")
+        XCTAssertEqual(m.pqHint, "Always on. Your post-quantum keys are published when this account goes on a server.")
     }
 
     /// Step 2b (DESIGN-PQC.md §13): Activity marks a line its author's seal checks ("· post-quantum"), and a
@@ -87,14 +77,16 @@ final class PqModelTests: XCTestCase {
         open.load()
         let rows = m.activity(vid)                                         // newest first
         XCTAssertEqual(rows.map { $0.state }, [Changelog.OK, Changelog.OK])
+        // (5.0: her line whose seal did not check out is "not sealed yet", until her next sync seals it)
         XCTAssertEqual(rows.map { AppModel.activityLine($0) },
-                       ["dana added \u{201C}Mail\u{201D}", "dana added \u{201C}Router\u{201D}  · post-quantum"])
+                       ["dana added \u{201C}Mail\u{201D}  · not sealed yet",
+                        "dana added \u{201C}Router\u{201D}  · post-quantum"])
         XCTAssertEqual(m.ignoredSealsNote(vid, rows), "1 post-quantum seal(s) by dana did not check out and were " +
                        "ignored. The lines above are judged by their own signatures.")
         XCTAssertNil(m.ignoredSealsNote(vid, []))
         XCTAssertEqual(m.unknownSigners(rows, vid), [])                     // own seals: nothing to fetch
         // the mark only ever stands beside a good signature
-        let bad = OpenAccount.ActivityRow(at: "", by: "eve", what: "did x", state: Changelog.BAD, pq: true)
+        let bad = OpenAccount.ActivityRow(at: "", by: "eve", what: "did x", state: Changelog.BAD, pq: OpenAccount.PQ_SEALED)
         XCTAssertEqual(AppModel.activityLine(bad), "eve did x")
         // before iOS 26: no mark, no note
         AccountCrypto.pqHiddenForTests = true

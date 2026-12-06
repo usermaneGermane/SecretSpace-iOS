@@ -150,6 +150,65 @@ def vaults_of(account):
     return out
 
 
+PQ_FIELDS = ("mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa")
+REAL_MAKE_SEAL = changelog.make_seal
+
+
+def to_4_14(keysets, vaults):
+    """
+    The server and the PCs taken back to what SecretSpace 4.14 left (the
+    PC's tests/test_v5.py to_4_14): no PQ keys on the server, every vault key
+    wrapped the classic way and signed with Ed25519 only, nothing
+    post-quantum remembered on any PC. ``keysets``: {name: keyset} of every
+    member (null: that PC's own); ``vaults``: {vault id: its key, base64}
+    (null: from a PC that holds it). Returns {vault id: {name: classic
+    wrapped key}}, for a phone to take its own files back the same way.
+    """
+    keysets = {n: ks or PCS[n].keyset for n, ks in keysets.items()}
+    store = secretspace_server.AccountStore(SERVER["store"])
+    for who in keysets:
+        pc_action("drop_pq_keys", {"who": who})
+    classic = {}
+    for vault_id, key in vaults.items():
+        if key is None:
+            holder = next(a for a in PCS.values() if vault_id in a.vault_ids())
+            key = holder.vault_file(vault_id)._key
+        else:
+            key = base64.b64decode(key)
+        path = store._members_path(vault_id)
+        with open(path, encoding="utf-8") as f:
+            members = json.load(f)
+        generation = int(members.get("key_generation", 0))
+        classic[vault_id] = {}
+        for who, e in members["members"].items():
+            wrapped = account_crypto.wrap_key(account_crypto.public_key_of(keysets[who]), key,
+                                              bytes.fromhex(vault_id), who)
+            e["wrapped_key"] = wrapped
+            e["key_sig"] = account_crypto.sign(keysets[e["key_signer"]], account_sync.key_message(
+                vault_id, generation, who, wrapped, e["key_signer"]))
+            e.pop("key_sig_pq", None)
+            classic[vault_id][who] = wrapped
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(members, f)
+    for who, account in list(PCS.items()):
+        if who not in keysets:
+            continue
+        device("pc-" + who)
+        info = accounts._read_info(who)
+        for field in ("pq_published", "pq_keys_seen", "pq_on"):
+            info.pop(field, None)
+        for vault_id, record in (info.get("vaults") or {}).items():
+            record.pop("wrap_kinds", None)
+            if who in classic.get(vault_id, {}):
+                record["wrapped_key"] = classic[vault_id][who]
+        for seen in (info.get("fingerprints_seen") or {}).values():
+            seen.pop("mlkem_public", None)
+            seen.pop("mldsa_public", None)
+        accounts._write_info(who, info)
+        PCS[who] = accounts.unlock(who, KITS[who][0])
+    return classic
+
+
 def vault_named(account, name):
     for vault_id in account.vault_ids():
         if account.vault_file(vault_id).name == name:
@@ -240,6 +299,9 @@ def pc_action(name, body):
         with_server(who, lambda s: account_sync.change_key(
             who, s, vault_id, who.vault_file(vault_id).load(), remove=[body["member"]]))
         return {}
+    if name == "vault_id":             # {who, name}: the id of that PC's vault of that name
+        device("pc-" + body["who"])
+        return {"id": vault_named(PCS[body["who"]], body["name"])}
     if name == "members":              # {who, name}: as the server lists them
         device("pc-" + body["who"])
         who = PCS[body["who"]]
@@ -256,12 +318,38 @@ def pc_action(name, body):
         KITS[body["who"]] = (password, made.secret_key_text)
         return {"username": body["who"], "password": password, "secret_key_text": made.secret_key_text,
                 "fingerprint": account.fingerprint}
-    if name == "pq_on":                # {who}: Settings -> Post-quantum protection on a PC
+    if name == "pq_on":                # {who}: 5.0 has no switch: a sync on that PC publishes the keys if missing
         device("pc-" + body["who"])
         who = PCS[body["who"]]
-        return {"outcome": account_sync.set_pq_protection(who, True),
+        sync_all(who)
+        return {"outcome": "published" if who.pq_published else "",
                 "mlkem_public": base64.b64encode(account_crypto.mlkem_public_of(who.keyset)).decode(),
                 "mldsa_public": base64.b64encode(account_crypto.mldsa_public_of(who.keyset)).decode()}
+    # -- SecretSpace 5.0 (DESIGN-PQC.md §14, V5Test): a world from before post-quantum ---------
+    if name == "drop_pq_keys":         # {who}: the server holds no PQ keys for that account (4.14 never published)
+        path = secretspace_server.AccountStore(SERVER["store"])._account_path(body["who"])
+        with open(path, encoding="utf-8") as f:
+            record = json.load(f)
+        for field in PQ_FIELDS:
+            record.pop(field, None)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(record, f)
+        return {}
+    if name == "strip_pq_sigs":        # {vault, names?}: the copies as an app before 4.16 left them: no key_sig_pq
+        path = secretspace_server.AccountStore(SERVER["store"])._members_path(body["vault"])
+        with open(path, encoding="utf-8") as f:
+            members = json.load(f)
+        for who, e in members["members"].items():
+            if body.get("names") is None or who in body["names"]:
+                e["key_sig_pq"] = ""
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(members, f)
+        return {}
+    if name == "sealing":              # {on}: the PCs make change-log seals (off: as an app before 4.17)
+        changelog.make_seal = REAL_MAKE_SEAL if body["on"] else (lambda *a, **k: None)
+        return {}
+    if name == "to_4_14":              # {keysets: {name: keyset|null}, vaults: {id: key b64|null}}: see to_4_14
+        return {"classic": to_4_14(body["keysets"], body["vaults"])}
     if name == "wraps":                # {vault}: each member's stored wrapped key, as [first byte, length]
         found = secretspace_server.AccountStore(SERVER["store"])._members_path(body["vault"])
         with open(found, encoding="utf-8") as f:

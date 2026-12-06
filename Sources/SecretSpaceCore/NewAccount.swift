@@ -30,8 +30,7 @@ public final class NewAccount {
         self.username = username; self.password = password; self.keyset = keyset; self.secret = secret
         self.loginKey = loginKey; self.sealedKeyset = sealedKeyset; self.sealedRecovery = sealedRecovery
         self.secretKeyText = secretKeyText; self.recoveryPhrase = recoveryPhrase
-        fingerprint = AccountCrypto.accountFingerprint(publicKey: try AccountCrypto.publicKeyOf(keyset),
-                                                       signingKey: try AccountCrypto.signingKeyOf(keyset))
+        fingerprint = try AccountCrypto.ownFingerprint(keyset)
     }
 
     /// accounts.prepare_account: checks the name and makes the keys, writes nothing.
@@ -84,12 +83,20 @@ public final class NewAccount {
             try server.login(username, loginKey)
         } catch is LoginFailed {
             if Py.strip(signUpCode).isEmpty { throw LoginFailed("Enter the server's sign-up code to create the account there.") }
+            // A 5.0 server takes a new account only with its post-quantum keys (decision I: not before iOS 26).
+            if !AccountCrypto.pqAvailable { throw SyncError(AccountCrypto.PQ_SIGN_UP_NEEDS_IOS) }
             try signUp(server, Py.strip(signUpCode))
             try server.login(username, loginKey)
         }
         try AccountSync.checkPersonalVault(server, username, vaultId.hex)
         let account = try write(store, pw, .object([("url", .string(server.url)), ("ca_file", .string(caFile))]))
         password = nil
+        // Made with its post-quantum keys (5.0); an earlier try's account without them gets them now.
+        do {
+            try AccountSync.publishPqKeys(account, server)
+        } catch is SyncError {
+            // the next sync publishes them
+        }
         return account
     }
 
@@ -103,7 +110,8 @@ public final class NewAccount {
             ("signing_key", .string(AccountCrypto.b64(try AccountCrypto.signingKeyOf(keyset)))),
             ("recovery_proof", .string(AccountCrypto.b64(try AccountCrypto.recoveryProof(keyset)))),
             ("personal_vault", .string(vaultId.hex)),
-        ]))
+            // The four post-quantum fields: a 5.0 server requires them.
+        ] + (try AccountCrypto.signPqKeys(keyset, username)).sorted { $0.key < $1.key }.map { ($0.key, JSON.string($0.value)) }))
     }
 
     /// Write the account on this phone only, with an empty personal vault

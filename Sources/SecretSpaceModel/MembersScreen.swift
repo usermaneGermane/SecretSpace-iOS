@@ -5,9 +5,9 @@ import SecretSpaceCore
 /// The PC's Members window (Android's MembersScreen): who can open the
 /// vault and as what, your own fingerprint to read out, and -- for owners --
 /// adding a person after comparing fingerprints, changing roles, removing
-/// someone (with a new key in the same step), changing the key -- and,
-/// once every member has post-quantum keys, "Upgrade to post-quantum"
-/// (DESIGN-PQC.md, owner decision D2: Change key, pressed by the owner).
+/// someone (with a new key in the same step), changing the key. (5.0: no
+/// "Upgrade to post-quantum" card any more; an owner's sync upgrades the
+/// vault by itself, owner decision U.)
 @Observable
 public final class MembersModel {
     /// The PC's sharing_ui.ROLE_LABELS and ROLE_NOTES.
@@ -28,16 +28,12 @@ public final class MembersModel {
         case fingerprint(AccountSync.ContactKeys, role: String?)
         case remove(String)
         case changeKey
-        /// "Upgrade to post-quantum" (decision D2): Change key, now with hybrid wraps.
-        case upgrade
         case role(String, String)
     }
 
     @ObservationIgnored let model: AppModel
     public let vaultId: String
     public private(set) var members: [AccountSync.Member]? = nil
-    /// Offer "Upgrade to post-quantum" (owner decision D2)?
-    public private(set) var upgrade = false
     public var ask: Ask? = nil
 
     public init(_ model: AppModel, vaultId: String) {
@@ -75,8 +71,8 @@ public final class MembersModel {
         guard let open else { return }
         let id = vaultId
         model.run("Asking the server…") {
-            let (listed, offered) = try open.membersAndUpgrade(id)
-            self.model.ui { self.members = listed; self.upgrade = offered }
+            let listed = try open.members(id)
+            self.model.ui { self.members = listed }
         }
     }
 
@@ -86,8 +82,8 @@ public final class MembersModel {
         let id = vaultId
         model.run(what) {
             try work(open)
-            let (listed, offered) = try open.membersAndUpgrade(id)
-            self.model.ui { self.members = listed; self.upgrade = offered }
+            let listed = try open.members(id)
+            self.model.ui { self.members = listed }
         }
     }
 
@@ -96,7 +92,11 @@ public final class MembersModel {
         guard let open else { return }
         ask = nil
         model.run(role == nil ? "Asking the server for \(who)'s keys…" : "Asking the server…") {
+            // Before iOS 26 nothing is shared from this iPhone (owner decision I).
+            if role != nil && !AccountCrypto.pqAvailable { throw SyncError(AccountCrypto.PQ_VAULTS_NEED_IOS) }
             let keys = try open.lookUp(who)
+            // 5.0 shares only post-quantum (DESIGN-PQC.md §14 item 7): said before the fingerprint is compared.
+            if role != nil && !keys.fingerprintV2 { throw SyncError(AccountSync.noPqKeys(keys.username)) }
             self.model.ui { self.ask = .fingerprint(keys, role: role) }
         }
     }
@@ -133,24 +133,6 @@ public final class MembersModel {
         step("Changing the key…") { try $0.changeKey(id) }
     }
 
-    /// Show the "Upgrade to post-quantum" card: an owner, and everyone here has post-quantum keys.
-    public var showsUpgrade: Bool { isOwner && upgrade }
-
-    public static let upgradeNote = "Everyone here has post-quantum keys. Give the vault a new key that is protected " +
-        "against quantum computers too."
-
-    public var upgradeText: String {
-        "Give “\(name)” a new, post-quantum protected key?\n\nThis is Change key: every member gets the new key with " +
-            "their next sync. The vault is synced first." + unchecked()
-    }
-
-    /// Pressed and confirmed: Change key, which now writes hybrid wraps for everyone.
-    public func upgradeKey() {
-        ask = nil
-        let id = vaultId
-        step("Upgrading the key…") { try $0.changeKey(id) }
-    }
-
     /// The members who stay and whose keys were never compared here (the PC's `unchecked`).
     public func unchecked(leaving: String? = nil) -> String {
         let names = (members ?? []).filter { !$0.me && !$0.verified && $0.username != leaving }.map { $0.username }
@@ -170,6 +152,14 @@ public final class MembersModel {
             "vault, or if a device that had it was lost. The vault is synced first." + unchecked()
     }
 
+    /// The label over this account's own fingerprint: version 2 from 5.0 (before iOS 26 the first one, decision I).
+    public var ownFingerprintLabel: String {
+        AccountCrypto.pqAvailable ? "Your fingerprint (v2, with your post-quantum keys)" : "Your fingerprint"
+    }
+
+    /// The fingerprint dialog's word on SecretSpace 5.0's fingerprint v2 (OpenAccount.fingerprintNote).
+    public func fingerprintNote(_ keys: AccountSync.ContactKeys) -> String { open?.fingerprintNote(keys) ?? "" }
+
     /// The fingerprint dialog's texts.
     public static func fingerprintTexts(_ keys: AccountSync.ContactKeys, sharing: Bool)
         -> (title: String, ask: String, warning: String?, pqWarning: String?, label: String, note: String, yes: String) {
@@ -180,8 +170,8 @@ public final class MembersModel {
                 keys.status == "changed" ? "Warning: the server now gives DIFFERENT keys for \(who) than this phone has " +
                     "seen before. That happens when an account was deleted and made again — or when someone is " +
                     "pretending to be \(who). Go on only if \(who) confirms the fingerprint below." : nil,
-                // Never trusted: the share (if any) is classic, as for an account without post-quantum keys.
-                keys.pqWarning.isEmpty ? nil : keys.pqWarning + " The vault key goes to them the classic way.",
+                // Never trusted: as for an account without post-quantum keys, which SecretSpace 5.0 does not share with.
+                keys.pqWarning.isEmpty ? nil : keys.pqWarning,
                 "\(who)'s fingerprint must be",
                 sharing ? "If it is different, stop: the vault's key would go to someone else."
                     : "If it is different, do not trust changes shown under this name.",
@@ -210,11 +200,26 @@ extension AppModel {
         return nil
     }
 
-    /// A line as it is shown: "who did what", and "  · post-quantum" when its
-    /// author's ML-DSA-65 seal checks it too (step 2b). Only beside a good
-    /// signature: the line's own signature decides.
-    public static func activityLine(_ row: OpenAccount.ActivityRow) -> String {
-        "\(row.by) \(row.what)" + (row.pq && row.state == Changelog.OK ? "  · post-quantum" : "")
+    /// A line as it is shown: "who did what", and its post-quantum mark (activityMark).
+    public static func activityLine(_ row: OpenAccount.ActivityRow) -> String { "\(row.by) \(row.what)" + activityMark(row) }
+
+    /// The post-quantum mark after an Activity line whose signature checks
+    /// (the PC's activity_dialog, 5.0): its author's ML-DSA-65 seal checks it,
+    /// it is still to come with their next sync, or they have no post-quantum
+    /// keys known here. Only beside a good signature: the line's own signature
+    /// decides. None before iOS 26, where no seal is checked (decision I).
+    public static func activityMark(_ row: OpenAccount.ActivityRow) -> String {
+        if row.state != Changelog.OK || !AccountCrypto.pqAvailable { return "" }
+        switch row.pq {
+        case OpenAccount.PQ_SEALED: return "  · post-quantum"
+        case OpenAccount.PQ_NOT_SEALED: return "  · not sealed yet"
+        default: return "  · classic"
+        }
+    }
+
+    /// "Not sealed yet" is shown muted, never as a warning: the author's next sync seals it.
+    public static func activityMuted(_ row: OpenAccount.ActivityRow) -> Bool {
+        row.state == Changelog.OK && row.pq == OpenAccount.PQ_NOT_SEALED
     }
 
     /// The muted note under the list when post-quantum seals did not check
