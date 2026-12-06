@@ -4,8 +4,9 @@ Open what the Swift port made, with the PC client's own code.
     swift test                       # writes build/made-on-iphone.json
     py -3 tools/check_on_pc.py <SecretSpace-Client-Windows>/sourceFiles [made-on-iphone.json [iphone-pq-made.json]]
 
-Also the post-quantum keys, hybrid wraps and (step 2a) key_sig_pq
-signatures on vault keys made on the iPhone's core.
+Also the post-quantum keys, hybrid wraps, (step 2a) key_sig_pq
+signatures on vault keys and (step 2b) change-log seals made on the
+iPhone's core.
 """
 import base64
 import json
@@ -95,6 +96,44 @@ for n, a in enumerate(pq_made["accounts"]):
             or ac.verify_pq(mldsa_public, other, k["key_sig_pq"])
             or ac.verify_pq(ac.mldsa_public_of(ac.new_keyset()), message, k["key_sig_pq"]))
     checks[f"key sig {n}: some were made"] = bool(a.get("key_sigs"))
+
+# -- step 2b (DESIGN-PQC.md §13): change-log seals made on the iPhone's core, checked with the PC's changelog code
+import changelog                                               # noqa: E402
+
+for n, a in enumerate(pq_made["accounts"]):
+    ks, user, log = a["keyset"], a["username"], a["change_log"]
+    vault_hex, seals = log["vault_hex"], log["seals"]
+    lines = [{k: v for k, v in line.items() if k != "hash"} for line in log["lines"]]
+    mldsa_key = ac.mldsa_public_of(ks)
+    checks[f"seal {n}: the iPhone's lines check (Ed25519) and hash the same"] = all(
+        changelog.check(line, vault_hex, ac.signing_key_of(ks)) == changelog.OK
+        and changelog.line_hash(vault_hex, line) == got["hash"] for line, got in zip(lines, log["lines"]))
+    for m, seal in enumerate(seals):
+        checks[f"seal {n}.{m}: same seal message"] = (
+            base64.b64encode(changelog.seal_message(vault_hex, seal)).decode() == log["messages"][m])
+        checks[f"seal {n}.{m}: id is its signature's hash, kept by seals_of"] = (
+            seal["id"] == changelog.seal_id_of(seal["sig_pq"])
+            and changelog.seals_of({"change_seals": [seal]}) == [seal])
+        checks[f"seal {n}.{m}: ML-DSA-65 seal checks (seal_valid)"] = (
+            len(base64.b64decode(seal["sig_pq"])) == ac.MLDSA_SIG_LEN
+            and changelog.seal_valid(seal, vault_hex, mldsa_key))
+        forged = bytearray(base64.b64decode(seal["sig_pq"]))
+        forged[100] ^= 1
+        sig = base64.b64encode(bytes(forged)).decode()
+        checks[f"seal {n}.{m}: a changed signature, vault, name or key is refused"] = not (
+            changelog.seal_valid(dict(seal, sig_pq=sig, id=changelog.seal_id_of(sig)), vault_hex, mldsa_key)
+            or changelog.seal_valid(seal, "cd" * 16, mldsa_key)
+            or changelog.seal_valid(dict(seal, by=user + "x"), vault_hex, mldsa_key)
+            or changelog.seal_valid(seal, vault_hex, ac.mldsa_public_of(ac.new_keyset())))
+    checks[f"seal {n}: covers two lines, then the third"] = (
+        [[c[0] for c in s["covers"]] for s in seals] == [[lines[0]["id"], lines[1]["id"]], [lines[2]["id"]]])
+    checks[f"seal {n}: every line post-quantum checked (pq_checked)"] = all(
+        changelog.pq_checked(line, seals, vault_hex, mldsa_key) for line in lines)
+    checks[f"seal {n}: the PC owes no seal for them (make_seal)"] = (
+        changelog.make_seal(ks, vault_hex, user, lines, seals) is None)
+    checks[f"seal {n}: merge_seals keeps both, no problems"] = (
+        changelog.merge_seals(seals[::-1], log=lines) == changelog.seals_of({"change_seals": seals}) == seals
+        and changelog.seal_problems(lines, seals, vault_hex, lambda who: mldsa_key) == [])
 
 for name, ok in checks.items():
     print(("PASS " if ok else "FAIL ") + name)

@@ -95,6 +95,11 @@ public final class VaultSync {
     private var logIn = false
     private var logOut = false
     private var reformat = false
+    // Post-quantum seals on the log (DESIGN-PQC.md §13, step 2b).
+    private var remoteSeals: [Obj] = []
+    private var sealsIn = false
+    private var sealsOut = false
+    private var sealDue = false
 
     public init(_ account: Account, _ server: AccountServer? = nil, _ vaultId: String? = nil) throws {
         self.account = account
@@ -144,8 +149,11 @@ public final class VaultSync {
         let union = Set(Changelog.merge(Changelog.linesOf(local), remoteLog).map { PyKey($0["id"] as! String) })
         logIn = union != here
         logOut = union != there && blob != nil
+        prepareSeals(local, remote, blob != nil)
         if Entries.tooNew(remote) || Entries.tooNew(local) {
-            if merged.needsPush || firstPush || logOut {
+            // Only taken, as it is. With changes of this phone's own it is left alone.
+            sealDue = false
+            if merged.needsPush || firstPush || logOut || sealsOut {
                 throw NeedsNewerApp("\u{201C}\(file.name)\u{201D} was changed by a newer SecretSpace, and this phone has " +
                                     "changes of its own in it. They stay on this phone: update SecretSpace, then sync again.")
             }
@@ -154,9 +162,46 @@ public final class VaultSync {
         return merged
     }
 
+    /// The log's post-quantum seals (DESIGN-PQC.md §13): which side lacks some,
+    /// and whether this account owes one. Seals are made HERE, at sync, not at
+    /// each save (Changelog.record): one sync is one batch, so an author adds
+    /// at most one seal (about 4.4 KB) per sync however many saves came before
+    /// it -- and every way lines are written is covered by this one place.
+    private func prepareSeals(_ local: Obj, _ remote: Obj, _ onServer: Bool) {
+        let log = Changelog.merge(Changelog.linesOf(local), remoteLog)
+        remoteSeals = Changelog.sealsOf(remote)
+        let localSeals = Changelog.sealsOf(local)
+        let united = Changelog.mergeSeals(localSeals, remoteSeals, log: log)
+        let found = Set(united.map { Changelog.sealKey($0) })
+        sealsIn = !found.subtracting(localSeals.map { Changelog.sealKey($0) }).isEmpty
+        sealsOut = onServer && !found.subtracting(remoteSeals.map { Changelog.sealKey($0) }).isEmpty
+        sealDue = false
+        // pqReady holds only from iOS 26 on: before it, this iPhone never seals.
+        if file.canWrite && account.pqReady {
+            sealDue = (try? !Changelog.unsealed(account.keyset, file.hex, account.username, log, united).isEmpty)
+                ?? false                                // a seal is worth less than the sync
+        }
+    }
+
+    /// Put the merged seals into `merged`, with this account's new one when it owes one. Returns whether a seal was made.
+    private func seal(_ local: Obj, _ merged: Obj, _ log: [Obj]) -> Bool {
+        var seals = Changelog.mergeSeals(Changelog.sealsOf(local), remoteSeals, log: log)
+        var made: Obj? = nil
+        if sealDue && account.pqReady {
+            // never stops a sync; the next one tries again
+            made = (try? Changelog.makeSeal(account.keyset, file.hex, account.username, log, seals)) ?? nil
+            if let made { seals = Changelog.mergeSeals(seals, [made], log: log) }
+        }
+        if !seals.isEmpty || merged.contains(Changelog.SEALS_KEY) {
+            merged[Changelog.SEALS_KEY] = PyList(seals.map { $0 as Any? })
+        }
+        return made != nil
+    }
+
     public func hasWork() -> Bool {
         guard let r = result else { return false }
-        return r.changed || baseIgnored || firstPush || logIn || ((logOut || reformat) && file.canWrite)
+        return r.changed || baseIgnored || firstPush || logIn || sealsIn ||
+            ((logOut || reformat || sealsOut || sealDue) && file.canWrite)
     }
 
     @discardableResult
@@ -170,10 +215,11 @@ public final class VaultSync {
         if !log.isEmpty || merged.contains(Changelog.CHANGES_KEY) {
             merged[Changelog.CHANGES_KEY] = PyList(log.map { $0 as Any? })
         }
+        let sealed = seal(local, merged, log)
         // Saved here first, then pushed: if the network fails in between, this
         // phone holds the merge and the next sync pushes it.
         try file.save(merged)
-        if (r.needsPush || firstPush || logOut || reformat) && file.canWrite {
+        if (r.needsPush || firstPush || logOut || reformat || sealsOut || sealed) && file.canWrite {
             revision = try server!.putVault(file.hex, try file.encryptForServer(merged), revision)
         }
         try file.saveBase(merged, baseOrigin(server!.url, revision))

@@ -194,10 +194,13 @@ public final class MembersModel {
 extension AppModel {
     public func activity(_ vaultId: String) -> [OpenAccount.ActivityRow] { (try? open?.activity(vaultId)) ?? [] }
 
-    /// The people whose keys this phone has not seen: their lines cannot be checked yet.
-    public func unknownSigners(_ rows: [OpenAccount.ActivityRow]) -> [String] {
+    /// The people whose keys this phone has not seen: their lines cannot be
+    /// checked yet. With `vaultId`, also the known people with post-quantum
+    /// seals in it whose PQ keys this phone does not hold yet (step 2b).
+    public func unknownSigners(_ rows: [OpenAccount.ActivityRow], _ vaultId: String? = nil) -> [String] {
         var seen = Set<String>()
-        return rows.filter { $0.state == Changelog.UNKNOWN }.map { $0.by }.filter { seen.insert($0).inserted }
+        let sealed = vaultId.map { open?.sealedWithoutKeys($0) ?? [] } ?? []
+        return (sealed + rows.filter { $0.state == Changelog.UNKNOWN }.map { $0.by }).filter { seen.insert($0).inserted }
     }
 
     /// The note under a line: a bad signature, or one not checked.
@@ -207,12 +210,29 @@ extension AppModel {
         return nil
     }
 
-    public func canCheckSignatures(_ rows: [OpenAccount.ActivityRow]) -> Bool {
-        !unknownSigners(rows).isEmpty && open?.account.server != nil
+    /// A line as it is shown: "who did what", and "  · post-quantum" when its
+    /// author's ML-DSA-65 seal checks it too (step 2b). Only beside a good
+    /// signature: the line's own signature decides.
+    public static func activityLine(_ row: OpenAccount.ActivityRow) -> String {
+        "\(row.by) \(row.what)" + (row.pq && row.state == Changelog.OK ? "  · post-quantum" : "")
     }
 
-    public func checkSignatures(_ rows: [OpenAccount.ActivityRow]) {
-        let names = unknownSigners(rows)
+    /// The muted note under the list when post-quantum seals did not check
+    /// out (sharing_ui.ignored_seals), or nil. They are ignored, never held
+    /// against a line.
+    public func ignoredSealsNote(_ vaultId: String, _ rows: [OpenAccount.ActivityRow]) -> String? {
+        guard !rows.isEmpty, let open, let ignored = try? open.ignoredSeals(vaultId), !ignored.isEmpty else { return nil }
+        let names = Set(ignored.map { $0.by }).sorted { Py.less($0, $1) }.joined(separator: ", ")
+        return "\(ignored.count) post-quantum seal(s) by \(names) did not check out and were ignored. " +
+            "The lines above are judged by their own signatures."
+    }
+
+    public func canCheckSignatures(_ rows: [OpenAccount.ActivityRow], _ vaultId: String? = nil) -> Bool {
+        !unknownSigners(rows, vaultId).isEmpty && open?.account.server != nil
+    }
+
+    public func checkSignatures(_ rows: [OpenAccount.ActivityRow], _ vaultId: String? = nil) {
+        let names = unknownSigners(rows, vaultId)
         change("Asking the server for their keys…") { try $0.fetchKeys(names) }
     }
 

@@ -42,7 +42,8 @@ final class ExportForPcTests: XCTestCase {
     }
 
     /// Post-quantum (DESIGN-PQC.md §7): the PQ keys, their two signatures,
-    /// hybrid wraps and (step 2a, §11) key_sig / key_sig_pq pairs made HERE, for the PC's code to check and open
+    /// hybrid wraps, (step 2a, §11) key_sig / key_sig_pq pairs and (step 2b, §13) a change log with its
+    /// post-quantum seals made HERE, for the PC's code to check and open
     /// (tools/check_on_pc.py). Written to build/iphone-pq-made.json (or to
     /// $SECRETSPACE_PQ_EXPORT).
     func testExportPostQuantum() throws {
@@ -74,6 +75,29 @@ final class ExportForPcTests: XCTestCase {
                     ]))
                 }
             }
+            // step 2b: a change log signed here and its post-quantum seals (two syncs' worth)
+            let vaultHex = ac.newVaultId().hex
+            let lines: [Obj] = try (0..<3).map { n in
+                let line = Obj([("id", ac.randomBytes(8).hex), ("at", "2026-12-06T09:0\(n):00+00:00"), ("by", user),
+                                ("action", Changelog.EDITED), ("entry", "e\(n)"), ("title", "Bänk ✓ \(n)"),
+                                ("fields", PyList(["password", "notes"])), ("count", 0), ("sig", ""),
+                                ("v", ac.NOW.number)])
+                line["sig"] = try ac.sign(keyset, Changelog.message(vaultHex, line))
+                return line
+            }
+            let first = try XCTUnwrap(try Changelog.makeSeal(keyset, vaultHex, user, Array(lines.prefix(2))))
+            let second = try XCTUnwrap(try Changelog.makeSeal(keyset, vaultHex, user, lines, [first]))
+            let hashed = lines.map { line -> Obj in
+                let copy = line.copy()
+                copy["hash"] = Changelog.lineHash(vaultHex, line)
+                return copy
+            }
+            let changeLog: JSON = .object([
+                ("vault_hex", .string(vaultHex)),
+                ("lines", Py.json(PyList(hashed))),
+                ("seals", Py.json(PyList([first, second]))),
+                ("messages", .array([first, second].map { .string(ac.b64(Changelog.sealMessage(vaultHex, $0))) })),
+            ])
             accounts.append(.object([
                 ("username", .string(user)), ("keyset", JSON(keyset)),
                 ("mlkem_seed", .string(ac.b64(kem))), ("mldsa_seed", .string(ac.b64(dsa))),
@@ -81,6 +105,7 @@ final class ExportForPcTests: XCTestCase {
                 ("wraps", .array(wraps)),
                 ("mldsa_hello", .string(ac.b64(try ac.mldsaSign(keyset, Data("hello".utf8))))),
                 ("key_sigs", .array(keySigs)),
+                ("change_log", changeLog),
             ]))
         }
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

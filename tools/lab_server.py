@@ -319,6 +319,33 @@ def pc_action(name, body):
         device("pc-" + body["who"])
         who = PCS[body["who"]]
         return {"kind": account_crypto.wrap_kind(who.vault_record(vault_named(who, body["name"]))["wrapped_key"])}
+    # -- post-quantum seals on the change log (step 2b, PqSealsTests) ------------
+    if name == "seals":                # {who, name}: synced, then the vault's seals and log as that PC's changelog sees them
+        device("pc-" + body["who"])
+        who = PCS[body["who"]]
+        sync_all(who)
+        vault_id = vault_named(who, body["name"])
+        data = who.vault_file(vault_id).load()
+        seals = changelog.seals_of(data)
+        lines = changelog.lines_of(data)
+        return {"seals": seals,
+                "valid": [changelog.seal_valid(s, vault_id, who.mldsa_key_for(s["by"])) for s in seals],
+                "rows": [[line["by"], changelog.check(line, vault_id, who.signing_key_for(line["by"])),
+                          changelog.pq_checked(line, seals, vault_id, who.mldsa_key_for(line["by"]))]
+                         for line in lines],
+                "problems": [list(p) for p in changelog.seal_problems(lines, seals, vault_id, who.mldsa_key_for)]}
+    if name == "note_pq_keys":         # {who, contact}: that PC looks the contact up and keeps its checked PQ keys
+        device("pc-" + body["who"])
+        who = PCS[body["who"]]
+
+        def look(session):
+            keys = account_sync.lookup_contact(who, session, body["contact"])
+            if keys["status"] == "new":
+                account_sync.trust_contact(who, keys, False)
+            else:
+                account_sync.note_pq_keys(who, keys)
+        with_server(who, look)
+        return {"mldsa": bool(who.mldsa_key_for(body["contact"]))}
     if name == "describe":             # {lines, server_lines}: the PC's sentences for them
         sharing_ui = gui_free("sharing_ui")                 # late: it brings the GUI toolkit
         return {"lines": [changelog.describe(line) for line in body.get("lines") or []],

@@ -430,9 +430,13 @@ public enum AccountCrypto {
 
     /// Can this device compute post-quantum keys (iOS 26 or newer; always off Apple platforms)?
     public static var pqAvailable: Bool {
+        if pqHiddenForTests { return false }
         if #available(iOS 26, macOS 26, *) { return true }
         return false
     }
+
+    /// Tests play an iPhone before iOS 26 with this (the seals' gates, step 2b); never set by the app.
+    nonisolated(unsafe) static var pqHiddenForTests = false
 
     /// (ML-KEM-768 seed d||z, 64 bytes; ML-DSA-65 seed xi, 32 bytes), derived
     /// from the keyset's personal vault key -- so every device of the account

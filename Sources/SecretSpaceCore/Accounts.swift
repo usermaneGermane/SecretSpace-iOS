@@ -387,6 +387,13 @@ public final class Account {
         name == username ? try? AccountCrypto.signingKeyOf(keyset) : contact(name)?.signingKey
     }
 
+    /// The ML-DSA-65 key to check `name`'s post-quantum seals with
+    /// (Changelog.pqChecked), or nil: this account's own (iOS 26 on), or a
+    /// contact's that was stored once its signatures checked out.
+    public func mldsaKeyFor(_ name: String) -> Data? {
+        name == username ? try? AccountCrypto.mldsaPublicOf(keyset) : contact(name)?.mldsaPublic
+    }
+
     // -- post-quantum protection (DESIGN-PQC.md, owner decision D1) ----------
     /// Settings -> "Post-quantum protection": off unless the user turns it on (step 1: when every device is updated).
     public var pqEnabled: Bool { info.flag("pq_on") }

@@ -10,6 +10,32 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 0.4: post-quantum seals on the change log
+
+**Needs iOS 26 or newer**, like 0.2 and 0.3. The same as SecretSpace 4.17 on
+the PC and Android 1.3, and it works together with them (the PC's
+DESIGN-PQC.md, step 2b).
+
+Every line of a vault's **Activity** is signed by the account that made it
+(Ed25519), so nobody can write a line under someone else's name. With
+**Post-quantum protection** on, your lines now also get a **seal**: at each
+sync, one **ML-DSA-65** signature over all of your lines that are not
+sealed yet (their ids and a hash of exactly what each line says).
+
+- In a vault's **Activity**, a line checked by its author's seal shows
+  **· post-quantum** next to it. For another member's lines that needs their
+  checked post-quantum keys on this phone: **Check signatures** fetches them.
+- A seal that does not check out is ignored, and Activity says so under the
+  list; it never makes a line look forged. Whether a line is genuine is
+  still decided by its own signature.
+- One seal per sync, not one signature per line: about 4.4 KB per seal, at
+  most 200 seals per vault, and a seal goes once none of its lines is left
+  in the log. An older SecretSpace keeps the seals as they are.
+- Nothing changes on the server: the seals travel inside the encrypted vault.
+- On iOS older than 26 the phone makes no seals and shows no mark, and it
+  never holds a seal against a line: the lines are judged by their own
+  signatures, as before. Seals made by your other devices are kept as they are.
+
 ## New in 0.3: post-quantum signatures on vault keys
 
 **Needs iOS 26 or newer**, like 0.2's post-quantum protection. The same as
@@ -244,13 +270,19 @@ tested on Linux without a Mac or phone.
 - `tools/check_on_pc.py` goes the other way: the PC's code opens what the
   Swift code made (`build/made-on-iphone.json`, written by `swift test`),
   and checks its post-quantum keys, both signatures on them, its hybrid
-  wraps and its Ed25519 + ML-DSA-65 signatures on vault keys
+  wraps, its Ed25519 + ML-DSA-65 signatures on vault keys and its
+  post-quantum seals on a change log, with the PC's own `changelog` code
   (`build/iphone-pq-made.json`).
+- The PC's post-quantum vector groups (`pq-vectors.json`: `pq_key_sigs`,
+  `pq_change_seals`) are taken as they are, so the seal messages, line
+  hashes and which seals must (or must not) check are held to the PC's bytes.
 - `tools/lab_server.py` starts a real SecretSpace Server over HTTPS with a
   certificate of its own, fills it from the PC's code (alice, bob, carol and
   more, with shared vaults), runs the tests against it, and lets them ask the
   PC's code to act in between (edit, sync, share, remove, describe, import,
-  export). At the end the PC's code opens the account folder the Swift core
+  export; for the seals, `PqSealsTests` has PCs and phones seal and sync the
+  same vaults, each checking the other's seals). At the end the PC's code
+  opens the account folder the Swift core
   wrote. Without it those tests are skipped. The app model's tests
   (`Tests/SecretSpaceModelTests`) use it too, as nora and jill: signing in,
   a new account on the server, the unlock with its membership check or sync,

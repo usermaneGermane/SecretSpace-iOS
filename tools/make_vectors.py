@@ -238,7 +238,7 @@ v["strength"] = [[pw, *password_generator.estimate_strength(pw)] for pw in [
 sys.path.insert(0, os.path.join(sys.argv[1], "tests", "fixtures"))
 import make_pq_vectors                                         # noqa: E402
 v.update(make_pq_vectors.groups())
-# ... and where the PC keeps them (step 2a on: pq_key_sigs), the PC's very
+# ... and where the PC keeps them (step 2a on: pq_key_sigs; step 2b: pq_change_seals), the PC's very
 # bytes, so this port is held to exactly what the PC's tests are.
 with open(os.path.join(sys.argv[1], "tests", "fixtures", "pq-vectors.json"), encoding="utf-8") as f:
     v.update({k: g for k, g in json.load(f).items() if k != "source"})

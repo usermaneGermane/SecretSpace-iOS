@@ -6,8 +6,15 @@ import Foundation
 /// copy or a second entry -- and `updated_at` never decides anything.
 public enum Merge {
     public static let CONTENT_FIELDS = ["site", "username", "password", "notes", "totp", "url", "archived_at"]
-    public static let KNOWN_VAULT_KEYS: Set<String> = ["accounts", "sync", "changes", "base_origin",
-                                                       "archive_purge_days", Entries.NEEDS_KEY]
+    /// The top-level keys of a vault this version looks after itself; any
+    /// other was written by a newer SecretSpace (see extraKeys). The change
+    /// log ("changes") and its post-quantum seals ("change_seals", 0.4) are
+    /// merged by VaultSync on their own rules; an app from before 0.4 keeps
+    /// "change_seals" as a key it does not know. (Settable here only so a
+    /// test can play an older app, as the PC's tests monkeypatch it.)
+    nonisolated(unsafe) public internal(set) static var KNOWN_VAULT_KEYS: Set<String> = [
+        "accounts", "sync", "changes", "change_seals", "base_origin", "archive_purge_days", Entries.NEEDS_KEY,
+    ]
     public static let KEEP_LOCAL = "local"
     public static let KEEP_REMOTE = "remote"
     public static let KEEP_BOTH = "both"

@@ -58,4 +58,50 @@ final class PqModelTests: XCTestCase {
         XCTAssertFalse(m.pqOn)
         XCTAssertTrue(m.pqHint.hasPrefix("Off."))
     }
+
+    /// Step 2b (DESIGN-PQC.md §13): Activity marks a line its author's seal checks ("· post-quantum"), and a
+    /// muted note under the list counts the seals that did not check out; such a line is not marked, never bad.
+    func testActivityMarksSealedLinesAndNotesIgnoredSeals() throws {
+        guard AccountCrypto.pqAvailable else { throw XCTSkip("no ML-KEM / ML-DSA before iOS 26 / macOS 26") }
+        let phone = Phone("pq-seals")
+        makeLocalAccount(phone)
+        let m = phone.model
+        let open = try XCTUnwrap(m.open)
+        let vid = open.account.personalId
+        try open.add(vid, "Router", "me", "r0uter")
+        try open.add(vid, "Mail", "me", "m4il")
+        let file = try open.account.vaultFile(vid)
+        let data = try file.load()
+        let lines = Changelog.linesOf(data)
+        XCTAssertEqual(lines.count, 2)
+        let good = try XCTUnwrap(try Changelog.makeSeal(open.account.keyset, file.hex, "dana", [lines[0]]))
+        let other = try XCTUnwrap(try Changelog.makeSeal(open.account.keyset, file.hex, "dana", [lines[1]]))
+        var raw = [UInt8](Data(base64Encoded: other["sig_pq"] as! String)!)
+        raw[10] ^= 1
+        let sig = AccountCrypto.b64(Data(raw))
+        let broken = other.copy()
+        broken["id"] = Changelog.sealIdOf(sig)
+        broken["sig_pq"] = sig
+        data[Changelog.SEALS_KEY] = PyList([good, broken])
+        try file.save(data)
+        open.load()
+        let rows = m.activity(vid)                                         // newest first
+        XCTAssertEqual(rows.map { $0.state }, [Changelog.OK, Changelog.OK])
+        XCTAssertEqual(rows.map { AppModel.activityLine($0) },
+                       ["dana added \u{201C}Mail\u{201D}", "dana added \u{201C}Router\u{201D}  · post-quantum"])
+        XCTAssertEqual(m.ignoredSealsNote(vid, rows), "1 post-quantum seal(s) by dana did not check out and were " +
+                       "ignored. The lines above are judged by their own signatures.")
+        XCTAssertNil(m.ignoredSealsNote(vid, []))
+        XCTAssertEqual(m.unknownSigners(rows, vid), [])                     // own seals: nothing to fetch
+        // the mark only ever stands beside a good signature
+        let bad = OpenAccount.ActivityRow(at: "", by: "eve", what: "did x", state: Changelog.BAD, pq: true)
+        XCTAssertEqual(AppModel.activityLine(bad), "eve did x")
+        // before iOS 26: no mark, no note
+        AccountCrypto.pqHiddenForTests = true
+        defer { AccountCrypto.pqHiddenForTests = false }
+        let before = m.activity(vid)
+        XCTAssertEqual(before.map { AppModel.activityLine($0) },
+                       ["dana added \u{201C}Mail\u{201D}", "dana added \u{201C}Router\u{201D}"])
+        XCTAssertNil(m.ignoredSealsNote(vid, before))
+    }
 }

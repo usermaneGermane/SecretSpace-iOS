@@ -314,28 +314,71 @@ public final class OpenAccount {
     }
 
     // ------------------------------------------------------------------ activity (the PC's Activity window)
+    /// One line of Activity. `state`: Changelog.OK / BAD / UNKNOWN (Ed25519,
+    /// which alone decides); `pq`: a post-quantum seal by the line's author
+    /// checks it too (Changelog.pqChecked; DESIGN-PQC.md §13).
     public struct ActivityRow {
         public let at: String, by: String, what: String
         /// Changelog.OK, BAD or UNKNOWN.
         public let state: String
-    }
+        public let pq: Bool
 
-    /// The vault's change log, newest first (the last 200), each line's signature checked.
-    public func activity(_ vaultId: String) throws -> [ActivityRow] {
-        let hex = try account.vaultFile(vaultId).hex
-        return Changelog.linesOf(data[vaultId]).suffix(Self.ACTIVITY_SHOWN).reversed().map { line in
-            let by = Py.text(line, "by")
-            return ActivityRow(at: Py.text(line, "at"), by: by, what: Changelog.describe(line),
-                               state: Changelog.check(line, hex, account.signingKeyFor(by)))
+        public init(at: String, by: String, what: String, state: String, pq: Bool = false) {
+            self.at = at
+            self.by = by
+            self.what = what
+            self.state = state
+            self.pq = pq
         }
     }
 
-    /// Fetch the keys of people this phone has not met, so their lines can be checked (not marked as compared).
+    /// The vault's change log, newest first (the last 200), each line's signature checked (sharing_ui.activity_rows).
+    public func activity(_ vaultId: String) throws -> [ActivityRow] {
+        let hex = try account.vaultFile(vaultId).hex
+        let seals = Changelog.sealsOf(data[vaultId])
+        var keys: [String: Data?] = [:]
+        return Changelog.linesOf(data[vaultId]).suffix(Self.ACTIVITY_SHOWN).reversed().map { line in
+            let by = Py.text(line, "by")
+            var pq = false
+            if !seals.isEmpty {
+                if keys[by] == nil { keys[by] = .some(account.mldsaKeyFor(by)) }
+                pq = Changelog.pqChecked(line, seals, hex, keys[by]!)
+            }
+            return ActivityRow(at: Py.text(line, "at"), by: by, what: Changelog.describe(line),
+                               state: Changelog.check(line, hex, account.signingKeyFor(by)), pq: pq)
+        }
+    }
+
+    /// The post-quantum seals that did not check out, for a note (sharing_ui.ignored_seals). They are
+    /// ignored; a line is never bad for it. None before iOS 26, where no seal is judged.
+    public func ignoredSeals(_ vaultId: String) throws -> [Changelog.SealProblem] {
+        let vault = data[vaultId]
+        return Changelog.sealProblems(Changelog.linesOf(vault), Changelog.sealsOf(vault),
+                                      try account.vaultFile(vaultId).hex) { self.account.mldsaKeyFor($0) }
+    }
+
+    /// Authors with seals in this vault whose post-quantum keys this phone does not hold yet: Check
+    /// signatures fetches them. None before iOS 26, which cannot check those keys.
+    public func sealedWithoutKeys(_ vaultId: String) -> [String] {
+        guard AccountCrypto.pqAvailable else { return [] }
+        var seen = Set<String>()
+        return Changelog.sealsOf(data[vaultId]).map { $0["by"] as! String }.filter {
+            $0 != account.username && account.contact($0) != nil && account.mldsaKeyFor($0) == nil && seen.insert($0).inserted
+        }
+    }
+
+    /// Fetch the keys of people this phone has not met, so their lines can be
+    /// checked (not marked as compared), and the post-quantum keys of known
+    /// people who published them since, so their seals can be.
     public func fetchKeys(_ names: [String]) throws {
         try AccountSync.sharing(account) { server in
             for who in names {
                 guard let keys = try? AccountSync.lookupContact(account, server, who) else { continue }  // no such account any more
-                if keys.status == "new" { try AccountSync.trustContact(account, keys, false) }
+                if keys.status == "new" {
+                    try AccountSync.trustContact(account, keys, false)
+                } else {
+                    try AccountSync.notePqKeys(account, keys)         // a known contact's PQ keys, for their seals
+                }
             }
         }
     }
