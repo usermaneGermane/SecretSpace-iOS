@@ -14,8 +14,8 @@ on your own network.
 
 The same as SecretSpace 5.0 on the PC and Android 5.0, and it works together
 with them. From 5.0 every SecretSpace app and server has the same version
-number: this app goes from 0.4 straight to **5.0.0** (still a pre-release
-until it has been tested on a real iPhone).
+number: this app goes from 0.4 straight to **5.0.0**, its first full
+release (tested on a real iPhone).
 
 Every vault key this app writes is now protected against quantum computers,
 with no switch to turn on. 5.0 needs **SecretSpace Server 5.0**, and the
@@ -79,6 +79,15 @@ P-256 in the Secure Enclave, usable only on the unlocked phone.
 
 The sections below describe 0.2 - 0.4 as they were released; 5.0 replaced
 their switch and their *Upgrade* card as said above.
+
+**The connection to the server** (HTTPS) is post-quantum too where the
+system allows it: the hybrid key exchange X25519MLKEM768 needs OpenSSL 3.5 or
+newer on both ends. SecretSpace Server on Ubuntu 26.04 and the Windows
+server and app (which bundle OpenSSL 3.5) use it, and so do iPhones with
+iOS 26. On Ubuntu 22.04 / 24.04 (OpenSSL 3.0), and on Android depending on
+the phone, the connection uses the classic exchange. Your vault data is
+post-quantum protected either way, because it is encrypted on the device
+before it travels.
 
 ## New in 0.4: post-quantum seals on the change log
 
