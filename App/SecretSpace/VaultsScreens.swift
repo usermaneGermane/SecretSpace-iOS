@@ -348,7 +348,8 @@ struct ActivityScreen: View {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         Card(padding: Sp.m) {
                             Text(Times.long(row.at)).font(Typo.caption).foregroundStyle(look.muted)
-                            Text("\(row.by) \(row.what)").font(Typo.body)
+                            // "· post-quantum": also checked by the author's ML-DSA-65 seal (step 2b)
+                            Text(AppModel.activityLine(row)).font(Typo.body)
                                 .foregroundStyle(row.state == Changelog.BAD ? look.danger : row.state == Changelog.UNKNOWN
                                                  ? look.warn : look.text)
                             if let note = AppModel.activityNote(row) {
@@ -357,9 +358,14 @@ struct ActivityScreen: View {
                         }
                         .padding(.bottom, Sp.xs)
                     }
-                    if model.canCheckSignatures(rows) {
+                    if let ignored = model.ignoredSealsNote(vaultId, rows) {
+                        Gap(Sp.s)
+                        Muted(ignored)
+                    }
+                    if model.canCheckSignatures(rows, vaultId) {
                         Gap()
-                        QuietButton("Check signatures", wide: true) { model.checkSignatures(rows) }.disabled(model.busy != nil)
+                        QuietButton("Check signatures", wide: true) { model.checkSignatures(rows, vaultId) }
+                            .disabled(model.busy != nil)
                     }
                     if model.canSeeServerLog(vaultId) {
                         Gap(Sp.s)

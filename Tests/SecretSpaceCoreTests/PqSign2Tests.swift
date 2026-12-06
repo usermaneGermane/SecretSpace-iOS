@@ -628,6 +628,23 @@ final class PqSign2Tests: XCTestCase {
         XCTAssertEqual(pqSigOf(vault, dave), "")
     }
 
+    /// Step 2b's fix on the PC (DESIGN-PQC.md §13), held here too: a listed copy whose wrapped key is junk is skipped.
+    func testBackFillSkipsAListedCopyWithAJunkWrappedKey() throws {
+        try Lab.need()
+        let (a, vault, names) = try sharedBeforePq(40)
+        let (dave, erin) = (names[1], names[2])
+        let liar = try Stand(members: { listing in
+            self.eachMember(listing) { m in
+                guard m.text("username") == dave, let signed = m["signed"] else { return m }
+                return m.with(("signed", signed.with(("wrapped_key", .string("not base64 !")))))
+            }
+        })
+        try a.setPqProtection(true)
+        try session(a, liar) { try AccountSync.reconcileVaults(a.account, $0) }      // does not stop
+        XCTAssertEqual(liar.posted(), [names[0], erin].sorted())
+        XCTAssertEqual(pqSigOf(vault, dave), "")
+    }
+
     func testTheOwnCopyIsSignedOnlyFromWhatThisDeviceHolds() throws {
         try Lab.need()
         let (a, vault, names) = try sharedBeforePq(23)
