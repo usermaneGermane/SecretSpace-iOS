@@ -987,6 +987,7 @@ public enum AccountSync {
         fields.append(("key_sigs_pq", .object(try wrapped.map {
             ($0.0, JSON.string(try signKeyPq(account, server, vaultId, generation, $0.0, $0.1)))
         })))
+        try checkRotatePqSigs(fields, staying)
         let view = try server.rotate(vaultId, .object(fields))
         // The server has it; now this phone. (Interrupted here, the next sync takes the key from the server.)
         try account.rekeyVault(vaultId, wrapped.first { $0.0 == account.username }!.1, generation)
@@ -995,6 +996,23 @@ public enum AccountSync {
         try account.vaultFile(vaultId).saveBase(merged, baseOrigin(server.url, view.int("revision") ?? (sync.revision + 1)))
         try account.markVault(vaultId, ("members", .int(Int64(staying.count))))
         return merged
+    }
+
+    /// A new key goes to the server only with an ML-DSA signature
+    /// (`key_sigs_pq`) for every member who keeps it: a 5.0 server refuses a
+    /// rotate without, and this phone does not send one (DESIGN-PQC.md §14
+    /// item 2). Throws before anything is sent.
+    static func checkRotatePqSigs(_ body: [(String, JSON)], _ staying: [String]) throws {
+        let sigs = body.first { $0.0 == "key_sigs_pq" }?.1.objectValue ?? []
+        let signed = Set(sigs.compactMap { pair -> String? in
+            guard let s = pair.1.stringValue, !s.isEmpty else { return nil }
+            return pair.0
+        })
+        let missing = staying.filter { !signed.contains($0) }
+        if staying.isEmpty || !missing.isEmpty {
+            throw SyncError("The new key has no post-quantum signature for " +
+                            (missing.isEmpty ? "its members" : missing.joined(separator: ", ")) + ". Nothing was changed.")
+        }
     }
 
     /// The vaults a sync covers: the personal one, and every other on the

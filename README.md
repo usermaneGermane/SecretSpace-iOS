@@ -10,6 +10,29 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.2: a link to the server's admin page
+
+The same as SecretSpace 5.1 on the PC. **Settings → Sync server** now has
+**Open server admin page** under *Server admin*, for an account that is on a
+server. It opens the server's own admin web page in the browser, where its
+admin manages accounts, vaults, sign-up and the log with the admin password.
+The app never logs in there and never calls the server's admin API.
+
+The address is always `https://<your server's host>/admin`, on the host of
+the account's sync address. Its port comes from the server's `/health`:
+server 5.1.6 says `admin_port`. Port 443 is left out of the address. A port
+of 0 means the admin page is off, and Settings says *The server's admin page
+is off*. A server that does not say a port is taken as 443. The link is shown
+only when the server's `/health` lists the `admin-web` feature (server 5.1
+and newer), and only an `https://` address is ever opened.
+
+5.1.2 also has a build number: `CFBundleVersion` is major × 10000 + minor ×
+100 + patch (5.1.2 = `50102`) in both Info.plists, the app's and AutoFill's.
+xtool would otherwise set `1`. A test checks that the two files carry the
+same version and build number as the app. A rotate (a vault's new key) that
+lacks a post-quantum signature for a member who stays is now refused on the
+phone before it is sent, as the server refuses it.
+
 ## New in 5.1.1: each vault's short id
 
 The same as SecretSpace 5.1.1 on the PC. SecretSpace Server 5.1 has an
