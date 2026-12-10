@@ -51,6 +51,46 @@ final class VaultsTests: XCTestCase {
         XCTAssertTrue(open.allEntries("Shed").isEmpty, "archived entries are not in the list")
     }
 
+    // ------------------------------------------------------------------ the short vault id (5.1.1)
+    func testTheShortVaultIdIsTheFirstEightCharactersAsTheServerShowsThem() {
+        XCTAssertEqual(AccountStore.SHORT_ID_LENGTH, 8)
+        XCTAssertEqual(AccountStore.shortVaultId("4c7f7ed9a1b2c3d4e5f60718293a4b5c"), "4c7f7ed9")
+        XCTAssertEqual(AccountStore.shortVaultId("  4c7f7ed9a1b2  "), "4c7f7ed9", "spaces around it do not count")
+        XCTAssertEqual(AccountStore.shortVaultId("abc"), "abc", "a shorter id is shown whole")
+        XCTAssertEqual(AccountStore.shortVaultId(""), "")
+        XCTAssertEqual(AccountStore.shortVaultId("   "), "")
+        XCTAssertEqual(AccountStore.shortVaultId(nil), "")
+    }
+
+    func testOnlyAVaultOnTheAccountsServerHasAServerId() throws {
+        let open = try localAccount().1
+        let p = open.account.personalId
+        let home = try open.createVault("Home")
+        // no server: nothing is on one, not even the personal vault
+        XCTAssertEqual(open.account.serverVaultId(p), "")
+        XCTAssertEqual(open.account.serverVaultId(home), "")
+
+        try open.account.setServer("https://10.0.0.5:59872")
+        XCTAssertEqual(open.account.serverVaultId(p), p, "the personal vault is there as soon as the account is")
+        XCTAssertEqual(open.account.serverVaultId(home), "", "not synced yet")
+        try open.account.markVault(home, ("on_server", .bool(true)))
+        XCTAssertEqual(open.account.serverVaultId(home), home)
+        try open.account.markVault(home, ("gone_from_server", .bool(true)))
+        XCTAssertEqual(open.account.serverVaultId(home), "", "gone from the server")
+        XCTAssertEqual(open.account.serverVaultId(""), "")
+        XCTAssertEqual(open.account.serverVaultId(nil), "")
+        XCTAssertEqual(open.account.serverVaultId("not-a-vault-of-this-account"), "")
+
+        // another server: the vaults are this phone's own again until the next sync puts them there
+        try open.account.markVault(home, ("gone_from_server", .bool(false)))
+        XCTAssertEqual(open.account.serverVaultId(home), home)
+        try open.account.setServer("https://elsewhere.example:59872")
+        XCTAssertEqual(open.account.serverVaultId(home), "")
+        XCTAssertEqual(open.account.serverVaultId(p), p)
+        try open.account.setServer(nil)
+        XCTAssertEqual(open.account.serverVaultId(p), "")
+    }
+
     // ------------------------------------------------------------------ with the lab server
     private func members(_ who: String, _ name: String) -> [String] {
         ((Lab.pc("members", ["who": who, "name": name])["members"] as? PyList)?.items ?? []).compactMap { $0 as? String }

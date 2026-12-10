@@ -31,6 +31,7 @@ struct VaultsScreen: View {
                             }
                             Gap(Sp.xs)
                             Text(status).font(Typo.small).foregroundStyle(warning ? look.warn : look.muted)
+                            vaultId(v.id)
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 0) {
                                     ForEach(Array(model.vaultActions(v).enumerated()), id: \.offset) { _, action in
@@ -46,6 +47,24 @@ struct VaultsScreen: View {
                 }
             }
             .dialog(ask != nil) { dialog }
+        }
+    }
+
+    /// "Vault ID  4c7f7ed9" under a vault on the account's server: the short id the server's admin
+    /// page lists it by (the PC's 5.1.1). A tap, or "Copy Vault ID" in its menu, copies the whole id.
+    /// A vault on this phone only, or not synced yet, shows nothing.
+    @ViewBuilder private func vaultId(_ id: String) -> some View {
+        let line = model.vaultIdLine(id)
+        if !line.isEmpty {
+            Text(line).font(Typo.caption).foregroundStyle(look.muted)
+                .padding(.top, Sp.xs)
+                .contentShape(Rectangle())
+                .onTapGesture { model.copyVaultId(id) }
+                .contextMenu {
+                    Button("Copy Vault ID") { model.copyVaultId(id) }
+                }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Copies the whole vault ID")
         }
     }
 

@@ -218,6 +218,24 @@ extension AppModel {
         return live == 1 ? "1 entry" : "\(live) entries"
     }
 
+    /// The quiet line under a vault on a server: "Vault ID  4c7f7ed9", the
+    /// short id the server's admin page lists it by (5.1.1, the PC's
+    /// vaults_ui.vault_id_line). "" for a vault on this phone only or not
+    /// synced yet.
+    public func vaultIdLine(_ vaultId: String) -> String {
+        Self.vaultIdLine(serverId: open?.account.serverVaultId(vaultId) ?? "")
+    }
+
+    public static func vaultIdLine(serverId: String) -> String {
+        let short = AccountStore.shortVaultId(serverId)
+        return short.isEmpty ? "" : "Vault ID  \(short)"
+    }
+
+    /// The whole id, through the app's own copy (not sensitive: no expiry).
+    public func copyVaultId(_ vaultId: String) {
+        copy("Vault ID", open?.account.serverVaultId(vaultId) ?? "", sensitive: false)
+    }
+
     private func onServer(_ vaultId: String) -> Bool {
         guard let account = open?.account else { return false }
         let record = account.vaultRecord(vaultId)
