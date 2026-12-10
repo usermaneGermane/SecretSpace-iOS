@@ -183,6 +183,45 @@ public final class SecureEnclaveKeyVault: KeyVault {
         SecItemDelete(query as CFDictionary)
         settings.set(stateKey(username), nil)
     }
+
+    // The sealed master password, kept so Face ID opens the account right after the app starts:
+    // a generic password item in this app's Keychain, readable only while the phone is unlocked,
+    // this device only (not restored to another phone), never synced to iCloud. It is ciphertext
+    // that only the Secure Enclave key above opens, after Face ID or the passcode.
+    static let SEALED_SERVICE = "io.github.usermanegermane.secretspace.unlock"
+
+    private func sealedQuery(_ username: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.SEALED_SERVICE,
+            kSecAttrAccount as String: username,
+            kSecAttrSynchronizable as String: false,
+        ]
+    }
+
+    public func saveSealed(_ username: String, _ sealed: Data) throws {
+        deleteSealed(username)
+        var item = sealedQuery(username)
+        item[kSecValueData as String] = sealed
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status != errSecSuccess {
+            throw AppError((SecCopyErrorMessageString(status, nil) as String?) ?? "Keychain error \(status)")
+        }
+    }
+
+    public func loadSealed(_ username: String) -> Data? {
+        var query = sealedQuery(username)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        return item as? Data
+    }
+
+    public func deleteSealed(_ username: String) {
+        SecItemDelete(sealedQuery(username) as CFDictionary)
+    }
 }
 
 /// UIPasteboard: a copy stays on this phone (no Universal Clipboard) and

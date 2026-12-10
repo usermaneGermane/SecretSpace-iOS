@@ -91,6 +91,18 @@ final class FakeKeyVault: KeyVault {
     }
 
     func deleteKey(_ username: String) { keys[username] = nil }
+
+    /// The kept sealed copies (the iPhone's Keychain items): they outlive a restart, as the fake vault does.
+    private(set) var kept: [String: Data] = [:]
+    var refuseToKeep = false
+
+    func saveSealed(_ username: String, _ sealed: Data) throws {
+        if refuseToKeep { throw AppError("the Keychain refused") }
+        kept[username] = sealed
+    }
+
+    func loadSealed(_ username: String) -> Data? { kept[username] }
+    func deleteSealed(_ username: String) { kept[username] = nil }
 }
 
 final class FakePasteboard: SecretSpaceModel.Pasteboard {

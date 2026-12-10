@@ -61,7 +61,10 @@ struct UnlockScreen: View {
     @State private var password = ""
     @State private var needsKit = false
     @State private var kit = ""
+    /// The account Face ID was already asked for since this screen appeared: once, not again after a cancel.
+    @State private var askedFor: String? = nil
     @Environment(\.look) private var look
+    @Environment(\.scenePhase) private var phase
 
     init(model: AppModel, username: String) {
         self.model = model
@@ -111,11 +114,25 @@ struct UnlockScreen: View {
                 LinkButton("Sign in from a server") { model.screen = .signIn }
             }
         }
-        // Ask at once, as the PC does with Windows Hello; the password stays there to type instead.
-        .task(id: chosen) {
-            if model.biometrics.canOpen(chosen) && model.busy == nil { model.unlockWithBiometrics(username: chosen) }
+        // Ask at once, as the PC does with Windows Hello -- also right after the app starts, once the
+        // app is in front (Face ID cannot be asked for before). Once per appearance and account: a
+        // cancel (or the prompt's own coming and going of the scene) does not ask again; the
+        // button and the password stay there instead.
+        .task(id: AskKey(username: chosen, active: phase == .active)) {
+            guard phase == .active, askedFor != chosen else { return }
+            if model.biometrics.canOpen(chosen) && model.busy == nil {
+                askedFor = chosen
+                model.unlockWithBiometrics(username: chosen)
+            }
         }
+        .onDisappear { askedFor = nil }
     }
+}
+
+/// When the unlock screen asks for Face ID by itself: the account chosen, and whether the app is in front.
+private struct AskKey: Equatable {
+    let username: String
+    let active: Bool
 }
 
 /// An account on the login card: its initials and name, green-edged when it is the one chosen.

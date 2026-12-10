@@ -73,9 +73,10 @@ extension AppModel {
     public var biometricsNote: String {
         if let why = biometrics.whyNot() { return why }
         let kind = biometrics.kind
-        return (biometrics.passcodeAllowed ? "Your \(kind) or the phone's passcode opens this account again after a lock " +
-                "— so can anyone who knows the phone's passcode." : "Your \(kind) opens this account again after a lock.") +
-            " The master password is still needed each time SecretSpace starts."
+        return (biometrics.passcodeAllowed ? "Your \(kind) or the phone's passcode opens this account, also when SecretSpace " +
+                "starts — so can anyone who knows the phone's passcode." : "Your \(kind) opens this account, also when " +
+                "SecretSpace starts.") +
+            " The master password stays sealed in this iPhone's Keychain, for this phone only."
     }
 
     public var biometricsOn: Bool { open.map { biometrics.isOn($0.account.username) } ?? false }

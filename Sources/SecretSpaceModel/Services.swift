@@ -100,6 +100,15 @@ public protocol KeyVault: AnyObject {
     /// Open what `seal` made, after the prompt (`reason` shown in it). `done` may come on any thread.
     func open(_ username: String, _ sealed: Data, reason: String, _ done: @escaping (Result<Data, KeyVaultError>) -> Void)
     func deleteKey(_ username: String)
+
+    /// Keep what `seal` made, so Face ID opens it after the app starts again
+    /// (replacing any older copy): on an iPhone a Keychain item for this
+    /// device only, never synced, never in a settings file. Only the key's
+    /// private half (behind Face ID) opens it.
+    func saveSealed(_ username: String, _ sealed: Data) throws
+    /// The kept copy, nil when there is none; no prompt.
+    func loadSealed(_ username: String) -> Data?
+    func deleteSealed(_ username: String)
 }
 
 // ---------------------------------------------------------------------- the clipboard

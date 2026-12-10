@@ -10,6 +10,31 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.3: Face ID right after the app starts
+
+With **Unlock with Face ID** on for an account (Settings → Security), Face ID
+now opens it right after SecretSpace starts too, also when iOS has closed the
+app in the background, not only after a lock. Until 5.1.2 the sealed master
+password lived in the app's memory only, so every start asked for the master
+password first.
+
+The master password is sealed to the account's Secure Enclave key, as
+before, and that sealed copy is now kept in this iPhone's Keychain: a
+generic password item (service `io.github.usermanegermane.secretspace.unlock`,
+the username as its account), readable only while the phone is unlocked,
+for this device only (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), never
+synced to iCloud. It is not in the settings or any file. Only the Secure
+Enclave key opens it, after Face ID, Touch ID or the phone's passcode.
+
+Locking keeps it. It is deleted when the feature is turned off, the account
+is removed from the phone, a face or finger is added (or the key stops
+working), or when it turns out to hold an old master password (changed on
+another device and synced): then the app says *The master password was
+changed. Enter the new one.*, and unlocking with the new one seals that, so
+Face ID works again. Changing the master password on the phone replaces it.
+The unlock screen asks for Face ID by itself once each time it appears (when
+the app is in front); after a cancel it waits for the button or the password.
+
 ## New in 5.1.2: a link to the server's admin page
 
 The same as SecretSpace 5.1 on the PC. **Settings → Sync server** now has
@@ -304,8 +329,9 @@ fake in the tests: `KeyVault` (the key behind Face ID), `Pasteboard`,
 `Files`, `CameraAccess`, `ReleaseSource`, `LinkOpener`, `KeyValueStore`
 (UserDefaults), `Clock` and `Worker` (threads). `Biometrics` is Android's
 `Biometric` over a `KeyVault`: off until turned on per account, the master
-password sealed to the key and kept in memory only, so it is asked once each
-time the app starts.
+password sealed to the key and kept (`saveSealed`) so Face ID opens the
+account after a lock and right after the app starts (5.1.3; before, it lived
+in memory only).
 
 **On an iPhone** (`App/SecretSpaceUI/PhoneServices.swift`):
 
@@ -313,7 +339,8 @@ time the app starts.
   whose private half needs the user (`.biometryAny` or the passcode); the
   master password is sealed to its public half (ECIES). A face or finger
   added since is noticed (the enrolment's `evaluatedPolicyDomainState`) and
-  turns it off, as Android's invalidated key does.
+  turns it off, as Android's invalidated key does. The sealed password is a
+  Keychain generic password item, this device only, never synced.
 - The clipboard: `UIPasteboard`, local only (no Universal Clipboard), with
   an expiry of 30 seconds; whether it still holds this app's copy is told by
   its change count, never by reading it (that would show iOS's paste banner).
@@ -332,8 +359,8 @@ time the app starts.
 **AutoFill** works as on Android: iOS is given no names beforehand; the
 user picks SecretSpace, unlocks and picks an entry (the site's first, a
 search for the rest). The extension is a process of its own, so it always
-asks for the master password: the copy Face ID opens lives in the app's
-memory only.
+asks for the master password: the copy Face ID opens is in the app's own
+Keychain, which the extension does not share.
 
 ## Waiting for the phone
 

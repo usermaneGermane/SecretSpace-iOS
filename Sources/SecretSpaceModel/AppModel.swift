@@ -408,13 +408,15 @@ public final class AppModel {
     }
 
     // ------------------------------------------------------------------ Face ID
-    /// Face ID gave the password back; a wrong one (changed on another device) is forgotten.
+    /// Face ID gave the password back; a wrong one (changed on another device and synced) is
+    /// dropped, on this phone too, and the master password is asked for: unlocking with it
+    /// seals the new one, so Face ID works again (also after the next start).
     public func unlockWithSavedPassword(username: String, password: String) {
         run("Unlocking…") {
             let account: Account
             do {
                 account = try self.store.unlock(username, password)
-            } catch {
+            } catch is CryptoError {
                 self.biometrics.forget(username)
                 throw AppError("The master password was changed. Enter the new one.")
             }
