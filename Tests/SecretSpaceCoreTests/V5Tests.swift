@@ -329,8 +329,8 @@ final class V5Tests: XCTestCase {
         let health = try server.health()
         XCTAssertTrue((health["features"]?.arrayValue ?? []).contains(.string("pq-only")))
         XCTAssertEqual(health.obj("min_client")?.text("ios"), "5.0.0")
-        XCTAssertEqual(AppVersion.VERSION, "5.0.0")
-        // this app says ios/5.0.0 and is served; ios/0.4.0 is refused
+        XCTAssertEqual(AppVersion.VERSION, "5.1.1")
+        // this app says ios/5.1.1 and is served; ios/0.4.0 is refused
         _ = try server.prelogin("iv5nobody")
         let e = assertThrows(SyncError.self) {
             try server.request("GET", "/v2/prelogin/iv5nobody", headers: [AccountServer.CLIENT_HEADER: "ios/0.4.0"])

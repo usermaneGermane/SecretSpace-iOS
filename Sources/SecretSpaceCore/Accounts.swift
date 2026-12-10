@@ -41,6 +41,17 @@ public final class AccountStore {
     public static let ROLE_EDITOR = "editor"
     public static let ROLE_READER = "reader"
     public static let ROLES = [ROLE_OWNER, ROLE_EDITOR, ROLE_READER]
+    /// How much of a vault's id the server's admin web page shows, and so the
+    /// app too (5.1.1, the PC's accounts.SHORT_ID_LENGTH): a vault's name is
+    /// sealed, so the server never sees it, and this short id is how the two
+    /// tell the same vault apart.
+    public static let SHORT_ID_LENGTH = 8
+
+    /// The first characters of a vault id, as the server's admin page shows
+    /// them: `4c7f7ed9`. "" for no id (accounts.short_vault_id).
+    public static func shortVaultId(_ vaultId: String?) -> String {
+        String(String.UnicodeScalarView(Py.strip(vaultId ?? "").unicodeScalars.prefix(SHORT_ID_LENGTH)))
+    }
 
     /// A vault name as it is stored, or ValueError saying what is wrong.
     public static func cleanVaultName(_ name: String?) throws -> String {
@@ -448,6 +459,17 @@ public final class Account {
     }
 
     public func vaultRecord(_ vaultId: String) -> JSON { extra().obj(vaultId) ?? .emptyObject }
+
+    /// The id the account's server keeps this vault under, or "" when the
+    /// vault is not on a server: an account with no server, a vault the next
+    /// sync has yet to put there, or one gone from it. The personal vault is
+    /// on the server as soon as the account is (Account.server_vault_id).
+    public func serverVaultId(_ vaultId: String?) -> String {
+        guard server != nil, let vaultId, !vaultId.isEmpty else { return "" }
+        if vaultId == personalId { return vaultId }
+        let record = vaultRecord(vaultId)
+        return record.flag("on_server") && !record.flag("gone_from_server") ? vaultId : ""
+    }
 
     public func vaultRole(_ vaultId: String?) -> String {
         guard let vaultId, vaultId != personalId else { return AccountStore.ROLE_OWNER }

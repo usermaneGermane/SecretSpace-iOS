@@ -264,6 +264,36 @@ final class EntriesTests: XCTestCase {
         XCTAssertEqual(m.vaultId, personal, "the deleted vault was on screen")
     }
 
+    func testAVaultOnTheServerShowsItsShortIdAndCopiesTheWholeOne() throws {
+        let (phone, m) = phone("vault-id")
+        let personal = m.open!.account.personalId
+        m.newVault("Home")
+        let home = m.vault(named: "Home")!.id
+        // on this phone only: no line, and nothing to copy
+        XCTAssertEqual(m.vaultIdLine(personal), "")
+        XCTAssertEqual(m.vaultIdLine(home), "")
+        m.copyVaultId(home)
+        XCTAssertEqual(m.message, "Nothing to copy")
+        XCTAssertNil(phone.pasteboard.string)
+
+        try m.open!.account.setServer("https://10.0.0.5:59872")
+        XCTAssertEqual(m.vaultIdLine(personal), "Vault ID  " + String(personal.prefix(8)))
+        XCTAssertEqual(m.vaultIdLine(home), "", "not synced yet")
+        try m.open!.account.markVault(home, ("on_server", .bool(true)))
+        XCTAssertEqual(m.vaultIdLine(home), "Vault ID  " + String(home.prefix(8)))
+        XCTAssertEqual(AppModel.vaultIdLine(serverId: "4c7f7ed9a1b2c3d4"), "Vault ID  4c7f7ed9")
+        XCTAssertEqual(AppModel.vaultIdLine(serverId: ""), "")
+
+        m.copyVaultId(home)
+        XCTAssertEqual(phone.pasteboard.string, home, "the whole id, not the short one")
+        XCTAssertEqual(m.message, "Vault ID copied")
+        XCTAssertFalse(phone.pasteboard.lastSensitive)
+        XCTAssertNil(phone.pasteboard.lastExpiry)
+
+        try m.open!.account.markVault(home, ("gone_from_server", .bool(true)))
+        XCTAssertEqual(m.vaultIdLine(home), "", "gone from the server")
+    }
+
     func testActivityListsWhoChangedWhatWithSignaturesChecked() {
         let (_, m) = phone("activity")
         add(m, "One")

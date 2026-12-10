@@ -10,6 +10,21 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.1: each vault's short id
+
+The same as SecretSpace 5.1.1 on the PC. SecretSpace Server 5.1 has an
+admin web page (`https://<your server>/admin`) that lists vaults by a short
+id: the first 8 characters of the vault's id, such as `4c7f7ed9`, because a
+vault's name is encrypted and the server never sees it (server 5.1.5 lets
+its admin give each vault a label there). So the **Vaults** screen shows
+that same id, quietly, under the name and status of every vault that is on
+the account's server: *Vault ID  4c7f7ed9*. Tap it, or touch and hold it for
+**Copy Vault ID**, to copy the whole id (a plain copy: a vault id is not a
+secret). Your personal vault has one as soon as the account is on a server;
+a vault on this phone only (no server yet, not synced yet, or gone from the
+server) shows none. Nothing else changed: 5.1.1 still works with server 5.0
+and 5.1.
+
 ## SecretSpace 5.0: post-quantum only
 
 The same as SecretSpace 5.0 on the PC and Android 5.0, and it works together
