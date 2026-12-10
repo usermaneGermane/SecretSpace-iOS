@@ -42,9 +42,9 @@ final class SettingsTests: XCTestCase {
         makeLocalAccount(phone)
         let m = phone.model
         XCTAssertFalse(m.biometricsOn)
-        XCTAssertEqual(m.biometricsNote, "Your fingerprint or the phone's passcode opens this account again after a lock " +
-                       "— so can anyone who knows the phone's passcode. The master password is still needed each time " +
-                       "SecretSpace starts.")
+        XCTAssertEqual(m.biometricsNote, "Your fingerprint or the phone's passcode opens this account, also when SecretSpace " +
+                       "starts — so can anyone who knows the phone's passcode. The master password stays sealed in this " +
+                       "iPhone's Keychain, for this phone only.")
         m.turnOnBiometrics(password: "nope")
         XCTAssertEqual(m.message, "That is not the master password.")
         XCTAssertFalse(m.biometricsOn)
@@ -68,20 +68,68 @@ final class SettingsTests: XCTestCase {
         m.turnOffBiometrics()
         XCTAssertFalse(m.biometricsOn)
         XCTAssertNil(phone.keys.keys["dana"], "the key goes too")
+        XCTAssertNil(phone.keys.kept["dana"], "and the sealed copy kept on the phone")
+        XCTAssertFalse(phone.restarted().model.biometrics.canOpen("dana"))
     }
 
-    func testTheMasterPasswordIsNeededOnceEachTimeTheAppStarts() {
+    func testFaceIDOpensTheAccountRightAfterTheAppStarts() {
         let phone = Phone("bio-start")
         makeLocalAccount(phone)
         phone.model.turnOnBiometrics(password: "pw")
+        XCTAssertNotNil(phone.keys.kept["dana"], "turning it on keeps the sealed copy on the phone")
+        XCTAssertNotEqual(phone.keys.kept["dana"], Data("pw".utf8), "sealed, never the password itself")
+        XCTAssertFalse(phone.settings.values.values.contains { $0 is Data }, "nothing of it in the settings")
         let again = phone.restarted()
         XCTAssertTrue(again.model.biometrics.isOn("dana"))
-        XCTAssertFalse(again.model.biometrics.canOpen("dana"), "the sealed password was in memory only")
+        XCTAssertTrue(again.model.biometrics.canOpen("dana"), "a new process opens the kept copy")
         again.model.unlockWithBiometrics(username: "dana")
-        XCTAssertEqual(again.model.message, "Enter the master password.")
-        again.model.unlock(username: "dana", password: "pw", kit: nil)
-        again.model.lock()
-        XCTAssertTrue(again.model.biometrics.canOpen("dana"))
+        XCTAssertNotNil(again.model.open)
+        XCTAssertEqual(phone.keys.prompts.last, "Unlock SecretSpace")
+    }
+
+    func testAnUnlockWithThePasswordKeepsItForTheNextStart() {
+        let phone = Phone("bio-remember")
+        makeLocalAccount(phone)
+        phone.model.turnOnBiometrics(password: "pw")
+        phone.model.lock()
+        phone.model.unlock(username: "dana", password: "pw", kit: nil)
+        XCTAssertNotNil(phone.model.open)
+        XCTAssertNotNil(phone.keys.kept["dana"])
+        let again = phone.restarted()
+        again.model.unlockWithBiometrics(username: "dana")
+        XCTAssertNotNil(again.model.open)
+    }
+
+    func testLockingKeepsTheSealedCopy() {
+        let phone = Phone("bio-lock")
+        makeLocalAccount(phone)
+        let m = phone.model
+        m.turnOnBiometrics(password: "pw")
+        m.lock()
+        XCTAssertNotNil(phone.keys.kept["dana"], "a lock is not a reason to drop it")
+        XCTAssertTrue(m.biometrics.canOpen("dana"))
+        XCTAssertTrue(phone.restarted().model.biometrics.canOpen("dana"))
+    }
+
+    func testOffForAnAccountItIsNotOnFor() {
+        let phone = Phone("bio-off")
+        makeLocalAccount(phone)
+        phone.model.lock()
+        phone.model.unlock(username: "dana", password: "pw", kit: nil)
+        XCTAssertNil(phone.keys.kept["dana"], "off: nothing kept")
+        XCTAssertFalse(phone.restarted().model.biometrics.canOpen("dana"))
+    }
+
+    func testAKeychainThatRefusesKeepsItOff() {
+        let phone = Phone("bio-refuse")
+        makeLocalAccount(phone)
+        phone.keys.refuseToKeep = true
+        var result: Bool? = nil
+        phone.model.turnOnBiometrics(password: "pw") { result = $0 }
+        XCTAssertEqual(result, false)
+        XCTAssertEqual(phone.model.message, "The phone's key store refused: the Keychain refused")
+        XCTAssertFalse(phone.model.biometricsOn)
+        XCTAssertNil(phone.keys.keys["dana"])
     }
 
     func testANewFaceOrPasscodeTurnsItOff() {
@@ -96,6 +144,8 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(m.message, "A fingerprint or the screen lock changed on this phone, so unlocking with it was turned " +
                        "off. Enter the master password, then turn it on again in Settings.")
         XCTAssertFalse(m.biometrics.isOn("dana"))
+        XCTAssertNil(phone.keys.kept["dana"], "the sealed copy goes with it")
+        XCTAssertFalse(phone.restarted().model.biometrics.canOpen("dana"))
 
         phone.keys.answer = .proves
         m.unlock(username: "dana", password: "pw", kit: nil)
@@ -105,6 +155,7 @@ final class SettingsTests: XCTestCase {
         m.unlockWithBiometrics(username: "dana")
         XCTAssertEqual(m.message, "Unlocking with fingerprint is not available any more. Enter the master password.")
         XCTAssertFalse(m.biometrics.isOn("dana"))
+        XCTAssertNil(phone.keys.kept["dana"])
     }
 
     func testAPasswordChangedOnAnotherDeviceIsForgotten() {
@@ -119,6 +170,26 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(m.message, "The master password was changed. Enter the new one.")
         XCTAssertFalse(m.biometrics.canOpen("dana"))
         XCTAssertTrue(m.biometrics.isOn("dana"), "still on: the next unlock with the password seals it again")
+        XCTAssertNil(phone.keys.kept["dana"], "the stale copy is dropped from the phone too")
+        XCTAssertFalse(phone.restarted().model.biometrics.canOpen("dana"), "so the next start does not offer it")
+        phone.keys.answer = .proves
+        m.unlock(username: "dana", password: "pw", kit: nil)
+        XCTAssertNotNil(m.open)
+        XCTAssertNotNil(phone.keys.kept["dana"], "the right password, sealed again")
+        XCTAssertTrue(phone.restarted().model.biometrics.canOpen("dana"))
+    }
+
+    func testAPasswordChangedOnAnotherDeviceIsForgottenAfterARestart() {
+        let phone = Phone("bio-changed-start")
+        makeLocalAccount(phone)
+        phone.model.turnOnBiometrics(password: "pw")
+        let again = phone.restarted()
+        phone.keys.answer = .wrongBytes
+        again.model.unlockWithBiometrics(username: "dana")
+        XCTAssertNil(again.model.open)
+        XCTAssertEqual(again.model.message, "The master password was changed. Enter the new one.")
+        XCTAssertFalse(again.model.biometrics.canOpen("dana"))
+        XCTAssertNil(phone.keys.kept["dana"])
     }
 
     func testAPhoneWithoutFaceIDSaysWhy() {
@@ -148,9 +219,15 @@ final class SettingsTests: XCTestCase {
         m.changePassword(current: "nope", new: "new") { done = true }
         XCTAssertEqual(m.message, "That is not the current master password.")
         XCTAssertFalse(done)
+        let before = phone.keys.kept["dana"]
         m.changePassword(current: "pw", new: "new") { done = true }
         XCTAssertTrue(done)
         XCTAssertEqual(m.message, "Master password changed")
+        XCTAssertNotNil(phone.keys.kept["dana"])
+        XCTAssertNotEqual(phone.keys.kept["dana"], before, "the kept copy is replaced with the new password")
+        let again = phone.restarted()
+        again.model.unlockWithBiometrics(username: "dana")
+        XCTAssertNotNil(again.model.open, "after a restart Face ID gives the new password too")
         m.lock()
         m.unlockWithBiometrics(username: "dana")
         XCTAssertNotNil(m.open, "Face ID gives the new password")

@@ -9,7 +9,7 @@ import Darwin
 /// vault's "needs a newer app" names it.
 public enum AppVersion {
     public static let PLATFORM = "ios"
-    public static let VERSION = "5.1.2"
+    public static let VERSION = "5.1.3"
 }
 
 /// Files, names and JSON as the PC's vault.py and accounts.py have them.
