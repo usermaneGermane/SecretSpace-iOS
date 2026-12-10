@@ -329,8 +329,8 @@ final class V5Tests: XCTestCase {
         let health = try server.health()
         XCTAssertTrue((health["features"]?.arrayValue ?? []).contains(.string("pq-only")))
         XCTAssertEqual(health.obj("min_client")?.text("ios"), "5.0.0")
-        XCTAssertEqual(AppVersion.VERSION, "5.1.1")
-        // this app says ios/5.1.1 and is served; ios/0.4.0 is refused
+        XCTAssertEqual(AppVersion.VERSION, "5.1.2")
+        // this app says ios/5.1.2 and is served; ios/0.4.0 is refused
         _ = try server.prelogin("iv5nobody")
         let e = assertThrows(SyncError.self) {
             try server.request("GET", "/v2/prelogin/iv5nobody", headers: [AccountServer.CLIENT_HEADER: "ios/0.4.0"])
@@ -356,10 +356,40 @@ final class V5Tests: XCTestCase {
         XCTAssertTrue(sent.allSatisfy { Data(base64Encoded: $0)?.count == 1181 })
         let rotate = spy.sent.first { $0.1.hasSuffix("/rotate") }!.2!
         XCTAssertEqual(rotate.obj("key_sigs_pq")?.keys.sorted(), ["iv5a7", "iv5b7"])
+        XCTAssertNoThrow(try AccountSync.checkRotatePqSigs(rotate.objectValue!, ["iv5a7", "iv5b7"]))
         XCTAssertEqual(serverWraps(box), ["iv5a7": "pq", "iv5b7": "pq"])
         XCTAssertTrue(pqSigned(box, "iv5a7", "iv5a7"))
         XCTAssertTrue(pqSigned(box, "iv5b7", "iv5a7"))
         XCTAssertEqual(pcSites("iv5b7", "Box"), ["Bank"])
+    }
+
+    /// The server refuses a rotate without key_sigs_pq; this phone does not even send one
+    /// (changeKey checks its body before the rotate; no lab needed).
+    func testAChangeKeyWithoutPqSignaturesFailsHereBeforeItIsSent() throws {
+        let body: [(String, JSON)] = [
+            ("generation", .int(2)), ("remove", .array([])),
+            ("wrapped_keys", .object([("ann", .string("w1")), ("bob", .string("w2"))])),
+            ("key_sigs", .object([("ann", .string("s1")), ("bob", .string("s2"))])),
+        ]
+        let none = assertThrows(SyncError.self) { try AccountSync.checkRotatePqSigs(body, ["ann", "bob"]) }
+        XCTAssertTrue(none?.message.contains("post-quantum signature") == true, none?.message ?? "")
+        XCTAssertTrue(none?.message.contains("Nothing was changed") == true, none?.message ?? "")
+        // an empty key_sigs_pq, one member left out, an empty or non-text signature: refused too
+        for sigs: [(String, JSON)] in [[], [("ann", .string("p1"))], [("ann", .string("p1")), ("bob", .string(""))],
+                                       [("ann", .string("p1")), ("bob", .null)]] {
+            let e = assertThrows(SyncError.self) {
+                try AccountSync.checkRotatePqSigs(body + [("key_sigs_pq", .object(sigs))], ["ann", "bob"])
+            }
+            XCTAssertTrue(e?.message.contains("bob") == true, e?.message ?? "")
+        }
+        assertThrows(SyncError.self) { try AccountSync.checkRotatePqSigs(body + [("key_sigs_pq", .string("p"))], ["ann"]) }
+        assertThrows(SyncError.self) { try AccountSync.checkRotatePqSigs(body, []) }
+        // every member who stays signed: it goes
+        XCTAssertNoThrow(try AccountSync.checkRotatePqSigs(
+            body + [("key_sigs_pq", .object([("ann", .string("p1")), ("bob", .string("p2"))]))], ["ann", "bob"]))
+        // a removed member needs none
+        XCTAssertNoThrow(try AccountSync.checkRotatePqSigs(body + [("key_sigs_pq", .object([("ann", .string("p1"))]))],
+                                                           ["ann"]))
     }
 
     func testTheServerRefusesAClassicWrapAndAMissingPqSignature() throws {

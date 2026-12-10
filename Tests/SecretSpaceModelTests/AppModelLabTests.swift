@@ -81,6 +81,22 @@ final class AppModelLabTests: XCTestCase {
         XCTAssertEqual(m.whereText, "Synced with your server")
         XCTAssertTrue(m.serverNote.hasPrefix("Changes go both ways each time you sync."))
 
+        // Settings → Sync server → the server's admin page, as its /health says (5.1.2)
+        m.checkAdminPage()
+        let health = try AccountServer(Lab.url, caFile: m.open!.account.server!.text("ca_file")!).health()
+        let expected = AdminPage.from(serverUrl: Lab.url, health: health)
+        XCTAssertNotEqual(expected, .hidden, "the lab server lists admin-web")
+        XCTAssertEqual(m.adminPage, expected)
+        if case .link(let link) = expected {
+            XCTAssertTrue(link.hasPrefix("https://") && link.hasSuffix("/admin"), link)
+            XCTAssertTrue(m.openAdminPage())
+            XCTAssertEqual(phone.links.opened, [link])
+        } else {
+            XCTAssertFalse(m.openAdminPage())
+            XCTAssertEqual(m.message, AdminPage.OFF_TEXT)
+            XCTAssertEqual(phone.links.opened, [])
+        }
+
         m.screen = .connect
         m.saveConnection(url: Lab.url + "/", certificate: nil, code: " ")
         XCTAssertEqual(m.message, "Nothing changed")
@@ -97,6 +113,8 @@ final class AppModelLabTests: XCTestCase {
         m.disconnect()
         XCTAssertEqual(m.message, "This phone no longer syncs the account. The server's copy is kept.")
         XCTAssertEqual(m.whereText, "On this phone only")
+        m.checkAdminPage()
+        XCTAssertEqual(m.adminPage, .hidden, "no server, no admin page")
     }
 
     // ------------------------------------------------------------------ after the unlock

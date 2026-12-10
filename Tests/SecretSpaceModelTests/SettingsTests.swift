@@ -227,6 +227,39 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(m.screen, .unlock(username: "dana"))
     }
 
+    // ------------------------------------------------------------------ the server's admin page
+    func testAnAccountWithoutAServerHasNoAdminPageAndOnlyHttpsIsOpened() {
+        let phone = Phone("admin-page")
+        makeLocalAccount(phone)
+        let m = phone.model
+        m.checkAdminPage()
+        XCTAssertEqual(m.adminPage, .hidden, "on this phone only: no link")
+        XCTAssertFalse(m.openAdminPage())
+        XCTAssertEqual(m.message, "Could not open the server's admin page")
+        // even a link, without a server: nothing opened
+        m.adminPage = .link("https://10.10.10.3/admin")
+        XCTAssertFalse(m.openAdminPage())
+        m.adminPage = .off
+        XCTAssertFalse(m.openAdminPage())
+        XCTAssertEqual(m.message, "The server's admin page is off")
+        XCTAssertEqual(phone.links.opened, [])
+    }
+
+    func testOnlyAnHttpsAdminPageReachesTheBrowser() throws {
+        let phone = Phone("admin-https")
+        makeLocalAccount(phone)
+        let m = phone.model
+        try m.open!.account.setServer("https://10.10.10.3:59872", caFile: "")
+        for refused in ["http://10.10.10.3/admin", "javascript:alert(1)", "https:///admin"] {
+            m.adminPage = .link(refused)
+            XCTAssertFalse(m.openAdminPage(), refused)
+        }
+        XCTAssertEqual(phone.links.opened, [])
+        m.adminPage = .link("https://10.10.10.3/admin")
+        XCTAssertTrue(m.openAdminPage())
+        XCTAssertEqual(phone.links.opened, ["https://10.10.10.3/admin"])
+    }
+
     // ------------------------------------------------------------------ updates
     func testTheUpdateCheckSaysWhatItFound() {
         let phone = Phone("update")

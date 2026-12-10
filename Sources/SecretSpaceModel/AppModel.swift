@@ -116,6 +116,8 @@ public final class AppModel {
     public private(set) var newPhrase: Recovery.NewPhrase? = nil
     public private(set) var version = 0
     public private(set) var newerRelease: UpdateCheck.Release? = nil
+    /// Settings → Sync server: the server's admin web page, as its /health last said (checkAdminPage).
+    public internal(set) var adminPage: AdminPage = .hidden
 
     /// When the app went to the background; it locks if it stays there too long.
     @ObservationIgnored private var leftAt = 0.0
@@ -716,6 +718,36 @@ public final class AppModel {
         do { try store.deleteAccount(name) } catch { say(errorText(error)) }
         home()
         return true
+    }
+
+    // ------------------------------------------------------------------ the server's admin page
+    /// Ask the account's server (GET /health, no login) whether it has an
+    /// admin web page and on which port, for Settings → Sync server. Quiet:
+    /// no answer means no link. An account with no server has none.
+    public func checkAdminPage() {
+        adminPage = .hidden
+        guard let account = open?.account, let url = account.server?.text("url") else { return }
+        let username = account.username
+        services.worker.background {
+            let found = (try? AccountSync.serverFor(account).health()).map { AdminPage.from(serverUrl: url, health: $0) }
+            self.ui {
+                // Only for the account still open, on the same server.
+                guard self.open?.account.username == username, self.open?.account.server?.text("url") == url else { return }
+                self.adminPage = found ?? .hidden
+                self.changed()
+            }
+        }
+    }
+
+    /// "Open server admin page": the link in the browser, only when it is https.
+    @discardableResult
+    public func openAdminPage() -> Bool {
+        if case .link(let link) = adminPage, open?.account.server != nil, let safe = AdminPage.openable(link) {
+            services.links.open(safe)
+            return true
+        }
+        say(adminPage == .off ? AdminPage.OFF_TEXT : "Could not open the server's admin page")
+        return false
     }
 
     /// Only http and https reach the browser (weblink.open_in_browser); a shared vault can be written by others.

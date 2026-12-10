@@ -97,6 +97,22 @@ private struct ServerSettings: View {
                 QuietButton("Change address or certificate…") { model.screen = .connect }
                 Gap(Sp.s)
                 QuietButton("Stop syncing on this phone") { leaving = true }
+                // The server's admin web page (the PC's Settings → Sync → Server admin, 5.1):
+                // shown only when the server's /health lists "admin-web".
+                switch model.adminPage {
+                case .link:
+                    Rule()
+                    Text("Server admin").font(Typo.bodyBold).foregroundStyle(look.text)
+                    Muted("Accounts, vaults, sign-up and the log are managed on the server's own web page, " +
+                          "with its admin password.", Typo.caption)
+                    LinkButton("Open server admin page") { model.openAdminPage() }
+                case .off:
+                    Rule()
+                    Text("Server admin").font(Typo.bodyBold).foregroundStyle(look.text)
+                    Muted(AdminPage.OFF_TEXT, Typo.caption)
+                case .hidden:
+                    EmptyView()
+                }
             } else {
                 Text("On this phone only").font(Typo.bodyBold).foregroundStyle(look.text)
                 Muted("If the phone is lost, broken or reset, its passwords are gone. Put the account on your " +
@@ -105,6 +121,7 @@ private struct ServerSettings: View {
                 QuietButton("Connect to a server…") { model.screen = .connect }
             }
         }
+        .onAppear { model.checkAdminPage() }
         .dialog(leaving) {
             if leaving {
                 ConfirmDialog("Stop syncing on this phone?", text: "The entries stay on this phone and the server keeps its " +
