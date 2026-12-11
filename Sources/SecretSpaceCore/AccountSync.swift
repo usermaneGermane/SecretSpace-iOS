@@ -188,7 +188,7 @@ public enum AccountSync {
                                        (there.text("wrapped_key") ?? "") == record.text("wrapped_key") &&
                                        (there.int("key_generation") ?? 0) == held)
         if (there.int("members") ?? 1) < 2 { return sent }                 // nobody else holds a copy
-        let listing = try server.members(vaultId)
+        let listing = try server.membersOnce(vaultId)
         if (listing.int("key_generation") ?? 0) != held { return sent }    // changed meantime: next sync
         for m in listing["members"]?.arrayValue ?? [] {
             guard case .object = m else { continue }
@@ -407,7 +407,7 @@ public enum AccountSync {
             !record.flag("on_server") || record.flag("gone_from_server") || !account.pqReady {
             return false
         }
-        let listing = try server.members(vaultId)
+        let listing = try server.membersOnce(vaultId)
         let listed = (listing["members"]?.arrayValue ?? []).filter { if case .object = $0 { return true }; return false }
         if listed.isEmpty || !membersConverted(listing) { return false }
         if listed.allSatisfy({ wrapKindOf(account, vaultId, $0.text("username") ?? "", listed: $0) == "pq" }) { return false }
@@ -461,18 +461,25 @@ public enum AccountSync {
         return try AccountServer(found.text("url")!, caFile: found.text("ca_file") ?? "")
     }
 
-    /// A server session for an open account.
+    /// A server session for an open account. It logs itself in again, once,
+    /// when the session ends half-way (`AccountServer.relogin`), so one sync
+    /// is one login however many vaults it covers.
     public static func loggedIn(_ account: Account, _ server: AccountServer? = nil) throws -> AccountServer {
         let session = try server ?? serverFor(account)
-        guard let login = account.loginKey else { throw SyncError("Lock and unlock the account once, then sync.") }
+        if account.loginKey == nil { throw SyncError("Lock and unlock the account once, then sync.") }
         try session.checkApi()
         account.serverVersion = session.version
-        do {
-            try session.login(account.username, login)
-        } catch is LoginFailed {
-            throw LoginFailed("The server did not accept this account's login. If the master password was changed on " +
-                              "another device, sign in from the server again with the new password.")
+        let logIn: () throws -> Void = { [unowned session] in
+            guard let login = account.loginKey else { throw SyncError("Lock and unlock the account once, then sync.") }
+            do {
+                try session.login(account.username, login)
+            } catch is LoginFailed {
+                throw LoginFailed("The server did not accept this account's login. If the master password was changed " +
+                                  "on another device, sign in from the server again with the new password.")
+            }
         }
+        try logIn()
+        session.relogin = logIn
         return session
     }
 
@@ -808,8 +815,8 @@ public enum AccountSync {
     /// reached throws (the caller says nothing: the vaults stay as they were
     /// until the server answers).
     @discardableResult
-    public static func checkMembership(_ account: Account) throws -> [String] {
-        let server = try loggedIn(account)
+    public static func checkMembership(_ account: Account, _ given: AccountServer? = nil) throws -> [String] {
+        let server = try loggedIn(account, given)
         let listed: Set<String>
         do {
             defer { server.logout() }

@@ -90,6 +90,8 @@ public final class VaultSync {
     public private(set) var result: Merge.Result? = nil
     public private(set) var firstPush = false
     public private(set) var baseIgnored = false
+    /// Set by prepare() when the vault was in step and not downloaded.
+    public private(set) var skipped = false
     private var fingerprint: String? = nil
     private var remoteLog: [Obj] = []
     private var logIn = false
@@ -114,14 +116,30 @@ public final class VaultSync {
 
     @discardableResult
     public func prepare(_ local: Obj) throws -> Merge.Result {
-        let session = try AccountSync.loggedIn(account, server)
-        server = session
+        // A server handed in is the sync's logged-in session: used as it is
+        // (it logs in again by itself if the session expired). Logging in
+        // once per vault cost a health check, a login (the server's Argon2)
+        // and a session left open on the server for each.
+        if server == nil { server = try AccountSync.loggedIn(account) }
+        let session = server!
+        skipped = false
+        if let found = unchanged(local, session) {
+            let (agreedRevision, agreed) = found
+            // Nothing moved on either side since the last sync: the server
+            // holds the base, so the merge runs against the base instead of a
+            // download of the same thing. Only when that leaves nothing to do
+            // is the download skipped; otherwise it runs as always.
+            reformat = false
+            let merged = try merge(local, agreedRevision, Py.deepCopyObj(agreed), agreed, session)
+            if !hasWork() {
+                skipped = true
+                return merged
+            }
+        }
         let stored = try session.getVault(file.hex)
-        revision = stored.revision
-        fingerprint = Self.fingerprint(local)
         let blob = stored.blob
-        firstPush = blob == nil
-        let remote: Obj
+        var remote: Obj? = nil
+        reformat = false
         if let blob {
             do {
                 remote = try file.decrypt(blob)
@@ -129,17 +147,57 @@ public final class VaultSync {
                 throw SyncError("The vault on the server cannot be read: \(messageOf(e))")
             }
             reformat = try AccountCrypto.vaultHeader(blob).format < file.fmt.number
-        } else {
-            remote = Entries.emptyVault()
         }
+        return try merge(local, stored.revision, remote, blob != nil ? file.loadBase() : nil, session)
+    }
+
+    /// (revision, base) when this vault need not be downloaded: /v2/me (this
+    /// session's) lists it at the revision this phone last agreed with this
+    /// same server, under the key generation held here and the member count
+    /// known here, and the vault here is exactly that agreed state (the
+    /// base). Else nil -- and the vault is downloaded as before. A base whose
+    /// origin carries anything but its address and revision (the PC marks a
+    /// base its account conversion rewrote) is never trusted for this.
+    func unchanged(_ local: Obj, _ session: AccountServer) -> (Int, Obj)? {
+        guard let there = session.listed(file.hex), let revision = there.int("revision") else { return nil }
+        let generation = there.int("key_generation") ?? 0
+        let held: Int
+        if file.personal {
+            held = generation
+        } else {
+            let record = account.vaultRecord(file.hex)
+            held = record.int("key_generation") ?? 0
+            func orOne(_ n: Int?) -> Int { (n ?? 0) == 0 ? 1 : n! }
+            if orOne(there.int("members")) != orOne(record.int("members")) { return nil }
+        }
+        if revision <= 0 || generation != held || generation != file.generation { return nil }
+        guard let base = file.loadBase(), let origin = base[Disk.BASE_ORIGIN_KEY] as? Obj,
+              Set(origin.keys) == ["url", "revision"], let url = origin["url"] as? String, !url.isEmpty,
+              Servers.same(url, session.url), let agreedAt = origin["revision"] as? Int, agreedAt == revision else {
+            return nil
+        }
+        let agreed = base.copy()
+        agreed.remove(Disk.BASE_ORIGIN_KEY)
+        if Py.dumps(agreed, sortKeys: true) != Py.dumps(local, sortKeys: true) { return nil }
+        return (revision, agreed)
+    }
+
+    /// prepare() from the server's copy (`remote`, nil when the server has
+    /// none) and the base loaded for it.
+    private func merge(_ local: Obj, _ revision: Int, _ remote: Obj?, _ loaded: Obj?,
+                       _ session: AccountServer) throws -> Merge.Result {
+        let blobThere = remote != nil
+        self.revision = revision
+        fingerprint = Self.fingerprint(local)
+        firstPush = !blobThere
+        let remote = remote ?? Entries.emptyVault()
+        // The rules for the base: none when the server is empty, and none if
+        // it was agreed elsewhere.
         baseIgnored = false
-        var base: Obj? = nil
-        if blob != nil {
-            base = file.loadBase()
-            if let b = base, !Servers.baseMatches(b, session.url, revision) {
-                base = nil
-                baseIgnored = true
-            }
+        var base: Obj? = blobThere ? loaded : nil
+        if let b = base, !Servers.baseMatches(b, session.url, revision) {
+            base = nil
+            baseIgnored = true
         }
         let merged = Merge.mergeVaults(base, local, remote)
         result = merged
@@ -148,8 +206,8 @@ public final class VaultSync {
         let there = Set(remoteLog.map { PyKey($0["id"] as! String) })
         let union = Set(Changelog.merge(Changelog.linesOf(local), remoteLog).map { PyKey($0["id"] as! String) })
         logIn = union != here
-        logOut = union != there && blob != nil
-        prepareSeals(local, remote, blob != nil)
+        logOut = union != there && blobThere
+        prepareSeals(local, remote, blobThere)
         if Entries.tooNew(remote) || Entries.tooNew(local) {
             // Only taken, as it is. With changes of this phone's own it is left alone.
             sealDue = false

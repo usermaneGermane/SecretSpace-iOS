@@ -36,6 +36,7 @@ PCS = {}                     # name -> that account, open on its PC
 KITS = {}                    # name -> (password, Secret Key text), for another device of it
 AGAIN = iter(range(1, 1 << 30))              # numbers those other devices
 SERVER = {}                  # url, ca_file: for a PC that signs in; store: its folder
+CONNECTIONS = [0]            # TCP connections the sync server accepted
 
 split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
 PC = os.path.abspath(sys.argv[1])
@@ -131,6 +132,12 @@ def start_server(cert, key):
     httpd.token = TOKEN
     httpd.ssl_context = secretspace_server.tls_context(cert, key)
     os.makedirs(httpd.store.root, exist_ok=True)
+    accept = httpd.get_request
+
+    def counted():                     # the connections the apps open (5.1.4: kept ones are reused)
+        CONNECTIONS[0] += 1
+        return accept()
+    httpd.get_request = counted
     threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return httpd, f"https://127.0.0.1:{httpd.server_address[1]}"
 
@@ -299,6 +306,16 @@ def pc_action(name, body):
         with_server(who, lambda s: account_sync.change_key(
             who, s, vault_id, who.vault_file(vault_id).load(), remove=[body["member"]]))
         return {}
+    if name == "sessions":             # {}: the sessions open on the server (5.1.4: one login per sync)
+        folder = os.path.join(secretspace_server.AccountStore(SERVER["store"]).root, "sessions")
+        return {"sessions": sorted(os.listdir(folder)) if os.path.isdir(folder) else []}
+    if name == "end_sessions":         # {}: every session ends, as when they expire
+        folder = os.path.join(secretspace_server.AccountStore(SERVER["store"]).root, "sessions")
+        for each in os.listdir(folder) if os.path.isdir(folder) else []:
+            os.remove(os.path.join(folder, each))
+        return {}
+    if name == "connections":          # {}: how many connections the sync server accepted so far
+        return {"connections": CONNECTIONS[0]}
     if name == "vault_id":             # {who, name}: the id of that PC's vault of that name
         device("pc-" + body["who"])
         return {"id": vault_named(PCS[body["who"]], body["name"])}
