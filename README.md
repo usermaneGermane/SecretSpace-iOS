@@ -10,6 +10,36 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.4: a faster sync
+
+The sync speed-ups of SecretSpace 5.1.4 on the PC:
+
+- **One login per sync.** Each vault used to check the server and log in
+  again (a health check, a login with the server's Argon2, and a session
+  left open on the server per vault). Now the session from the start of a
+  sync carries every vault in it. A session that ends half-way (it expired,
+  or another device ended it) is logged in again once and the request sent
+  again; a second refusal is an answer. The sync ends with one logout.
+- **Each shared vault's member list is asked for once per sync** (the
+  signature back-fill and the post-quantum upgrade check share it). It is
+  dropped when the vault's members or key change, and never kept from one
+  sync to the next: the membership check after every unlock still asks the
+  server.
+- **A vault in step on both sides is not downloaded.** The server's list of
+  vaults (asked once per sync) gives each one's revision. When that is the
+  revision this phone last agreed with the same server, under the same key
+  generation and member count, and the vault here is exactly that agreed
+  copy, the merge runs against the agreed copy instead of a download of the
+  same thing. If that leaves any work (a post-quantum seal owed, for one)
+  the vault is downloaded as before. Anything sent about a vault in the
+  sync drops what the list said about it.
+
+One server object (one URLSession, whose connection is kept between
+requests) carries the whole sync, so with SecretSpace Server 5.1.7 (which
+keeps connections open) the requests of a sync reuse its connection instead
+of a new connection and TLS handshake each.
+Nothing changes in what is stored or sent; older servers work as before.
+
 ## New in 5.1.3: Face ID right after the app starts
 
 With **Unlock with Face ID** on for an account (Settings → Security), Face ID

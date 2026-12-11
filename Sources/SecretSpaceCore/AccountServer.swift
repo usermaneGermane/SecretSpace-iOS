@@ -187,6 +187,20 @@ open class AccountServer {
     let timeout: TimeInterval
     public var token = ""
     public private(set) var version = ""
+    /// Set by AccountSync.loggedIn: logs this session in again. A call the
+    /// server answers 401 (the session expired, or another device ended it)
+    /// runs it once and is sent again, so a long sync does not fail half-way
+    /// (5.1.4, the PC's 5.1.3).
+    public var relogin: (() throws -> Void)? = nil
+    /// Member lists asked for in this session (`membersOnce`): one sync asks
+    /// the server once per vault. Gone with the session; any change to a
+    /// vault's members or key drops that vault's.
+    var membersKept: [String: JSON] = [:]
+    /// What /v2/me said about each vault in this session (`listed`): a sync
+    /// asks /v2/me once, and a vault whose revision there is the one this
+    /// phone last agreed with is not downloaded again (VaultSync). Gone with
+    /// the session; anything sent about a vault drops its entry.
+    var listedKept: [String: JSON] = [:]
     private var features: [String]? = nil
     private var trust: PinnedTrust? = nil
     private var trustLoaded = false
@@ -340,9 +354,41 @@ open class AccountServer {
     }
     #endif
 
-    /// One call. Answers are JSON objects.
+    /// Calls that are not made with the session (or that end it): a 401 on
+    /// them is an answer, not an expired login.
+    static let NO_RELOGIN = ["/v2/login", "/v2/logout", "/v2/prelogin/", "/v2/recovery"]
+
+    /// One call, with the session: what it changes drops what this session
+    /// kept about that vault, and a 401 on a session that ended half-way logs
+    /// in again once (`relogin`) and sends the call again. A second 401 is an
+    /// answer.
     @discardableResult
     func request(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:]) throws -> JSON {
+        if method != "GET" && path.hasPrefix("/v2/vaults/") {
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+            let vaultId = parts.count > 3 ? String(parts[3]) : ""
+            // Whatever changes a vault's members or key makes a member list
+            // asked for before it stale (a new blob does not) ...
+            if !(method == "PUT" && path == "/v2/vaults/\(vaultId)") { membersKept[vaultId] = nil }
+            // ... and its revision, key or members as /v2/me listed them:
+            // the next sync of it downloads.
+            listedKept[vaultId] = nil
+        }
+        do {
+            return try exchange(method, path, body, headers: headers)
+        } catch let e as LoginFailed {
+            guard let again = relogin, !token.isEmpty, !Self.NO_RELOGIN.contains(where: { path.hasPrefix($0) }),
+                  !(method == "POST" && path == "/v2/accounts") else { throw e }
+            // The session is gone: log in once more, then send the call again.
+            relogin = nil
+            defer { relogin = again }
+            try again()
+        }
+        return try exchange(method, path, body, headers: headers)
+    }
+
+    /// One HTTP exchange. Answers are JSON objects.
+    func exchange(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:]) throws -> JSON {
         guard let target = URL(string: url + path), let scheme = target.scheme?.lowercased(),
               scheme == "http" || scheme == "https", target.host != nil else {
             throw SyncError("That is not a server address: \(url)")
@@ -441,16 +487,35 @@ open class AccountServer {
                                                               ("login_key", AccountCrypto.b64(loginKey))))
         guard let session = reply.text("session") else { throw SyncError("Unexpected reply from the server.") }
         token = session
+        membersKept = [:]
+        listedKept = [:]
     }
 
     public func logout() {
+        defer {
+            membersKept = [:]
+            listedKept = [:]
+        }
         if token.isEmpty { return }
         // the session ends on the server by itself if this fails
         _ = try? request("POST", "/v2/logout", .emptyObject)
         token = ""
     }
 
-    open func me() throws -> JSON { try request("GET", "/v2/me") }
+    open func me() throws -> JSON {
+        let reply = try request("GET", "/v2/me")
+        var kept: [String: JSON] = [:]
+        for v in reply["vaults"]?.arrayValue ?? [] {
+            guard case .object = v, let id = v.text("id"), !id.isEmpty else { continue }
+            kept[id] = v
+        }
+        listedKept = kept
+        return reply
+    }
+
+    /// The vault as /v2/me listed it in this session, or nil (not asked, or
+    /// something about it was sent since).
+    open func listed(_ vaultId: String) -> JSON? { listedKept[vaultId] }
 
     public func putKeyset(_ loginKey: Data, _ sealedKeyset: String) throws {
         try request("PUT", "/v2/me/keyset", Self.obj(("login_key", AccountCrypto.b64(loginKey)), ("keyset", sealedKeyset)))
@@ -488,6 +553,17 @@ open class AccountServer {
     }
 
     open func members(_ vaultId: String) throws -> JSON { try request("GET", "/v2/vaults/\(vaultId)/members") }
+
+    /// `members`, asked once per session: one sync's back-fill and its
+    /// upgrade check share it. Never kept past the session (logout), so each
+    /// sync -- and the membership check after every unlock -- asks the
+    /// server again.
+    public func membersOnce(_ vaultId: String) throws -> JSON {
+        if let kept = membersKept[vaultId] { return kept }
+        let found = try members(vaultId)
+        membersKept[vaultId] = found
+        return found
+    }
 
     public func putKeySig(_ vaultId: String, _ keySig: String, _ keySigPq: String = "") throws {
         var body: [(String, JSON)] = [("key_sig", .string(keySig))]

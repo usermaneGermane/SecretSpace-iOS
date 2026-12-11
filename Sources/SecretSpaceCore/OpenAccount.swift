@@ -526,10 +526,14 @@ public final class OpenAccount {
     /// When one has conflicts, `decide(vault name, result)` is asked for a
     /// choice per conflict id (Merge.KEEP_*), or nil to leave that vault for
     /// the next Sync. Runs off the main thread; `decide` may wait for the user.
+    /// One login and one server object (one URLSession: its connection is
+    /// kept for the next request) carry the whole sync; `server`, when given,
+    /// is that object (a test's).
     @discardableResult
-    public func sync(_ decide: (String, Merge.Result) throws -> [String: String]?) throws -> SyncReport {
+    public func sync(server given: AccountServer? = nil,
+                     _ decide: (String, Merge.Result) throws -> [String: String]?) throws -> SyncReport {
         let report = SyncReport()
-        let server = try AccountSync.loggedIn(account)
+        let server = try AccountSync.loggedIn(account, given)
         defer { server.logout() }
         report.vaultList = try AccountSync.reconcileVaults(account, server)
         var queue = try AccountSync.syncableVaults(account, server)
