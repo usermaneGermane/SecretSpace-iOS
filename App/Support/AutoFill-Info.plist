@@ -12,7 +12,7 @@
 	     the version. xtool sets "1" unless this file names one; the app and AutoFill must match
 	     (VersionTests checks both files). -->
 	<key>CFBundleVersion</key>
-	<string>5.1.5</string>
+	<string>50105</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>SecretSpace syncs with your own SecretSpace server on your network.</string>
 	<key>NSExtension</key>
