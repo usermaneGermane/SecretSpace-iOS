@@ -100,7 +100,15 @@ final class EntriesTests: XCTestCase {
         XCTAssertFalse(form.canSave(m))
         form.site = "Site"
         XCTAssertTrue(form.canSave(m))
-        XCTAssertEqual(form.urlNote, "Optional, e.g. github.com/login")
+        XCTAssertEqual(form.urlNote, "Optional: a web address, or an ssh://, sftp:// or rdp:// one")
+        XCTAssertEqual(EntryForm.urlPlaceholder, "e.g. github.com/login or ssh://192.168.1.10")
+        form.url = "SSH://192.168.222.133"
+        XCTAssertTrue(form.urlProblem.isEmpty)
+        XCTAssertEqual(form.cleanUrl, "ssh://192.168.222.133", "kept as typed, the scheme in lower case")
+        XCTAssertTrue(form.canSave(m))
+        form.url = "ftp://files.example"
+        XCTAssertEqual(form.urlNote, "Only http://, https://, ssh://, sftp:// and rdp:// addresses can be saved.")
+        XCTAssertFalse(form.canSave(m))
         form.url = "javascript:alert(1)"
         XCTAssertFalse(form.urlProblem.isEmpty)
         XCTAssertFalse(form.canSave(m))

@@ -12,7 +12,7 @@ final class ActivityTests: XCTestCase {
                        "changed the username and password of \u{201C}Mail\u{201D}")
         XCTAssertEqual(Changelog.describe(Obj([("action", "edited"), ("title", ""),
                                                ("fields", PyList(["site", "totp", "nonsense", "url"]))])),
-                       "changed the name, 2FA and web address of \u{201C}an entry\u{201D}")
+                       "changed the name, 2FA and address of \u{201C}an entry\u{201D}")
         XCTAssertEqual(Changelog.describe(["action": "edited", "title": "X"]), "changed the details of \u{201C}X\u{201D}")
         XCTAssertEqual(Changelog.describe(["action": "imported"]), "added 0 entries at once (an import)")
         XCTAssertEqual(Changelog.describe(["action": "danced"]), "changed something")

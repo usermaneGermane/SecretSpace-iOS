@@ -310,13 +310,14 @@ public final class OpenAccount {
         return ImportPlan(rows: fresh, duplicates: duplicates, dropped: parsed.dropped)
     }
 
-    /// Add the planned rows in one change (one line in the log for many); a non-web address is not kept.
+    /// Add the planned rows in one change (one line in the log for many); an address the field would refuse is
+    /// not kept (ssh://, sftp:// and rdp:// are).
     @discardableResult
     public func importRows(_ vaultId: String, _ rows: [Importers.Row]) throws -> Int {
         try change(vaultId) { d in
             for r in rows {
                 Entries.addAccount(d, r.site, r.username, r.password, notes: r.notes, totp: r.totp,
-                                   url: Weblink.openable(r.url) ?? "")
+                                   url: Weblink.storable(r.url))
             }
             return rows.count
         }

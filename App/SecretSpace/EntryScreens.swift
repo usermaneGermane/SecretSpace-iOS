@@ -47,9 +47,10 @@ struct EntryScreen: View {
                     Meter(Passwords.strength(password)).padding(.horizontal, Sp.xs)
                     let url = Py.text(entry, "url")
                     if !url.isEmpty {
-                        ValueCard("Web address", url) {
+                        // Shown in full; only an http(s) address gets Open: ssh://, sftp:// and rdp:// are copy only.
+                        ValueCard("Address", url) {
                             if Weblink.openable(url) != nil { QuietButton("Open") { model.openLink(url) } }
-                            QuietButton("Copy") { model.copy("Web address", url, sensitive: false) }
+                            QuietButton("Copy") { model.copy("Address", url, sensitive: false) }
                         }
                     }
                     let totp = Py.text(entry, "totp")

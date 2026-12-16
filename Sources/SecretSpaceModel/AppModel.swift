@@ -752,7 +752,8 @@ public final class AppModel {
         return false
     }
 
-    /// Only http and https reach the browser (weblink.open_in_browser); a shared vault can be written by others.
+    /// Only http and https reach the browser (weblink.open_in_browser): never ssh://, sftp:// or rdp://; a shared
+    /// vault can be written by others.
     public func openLink(_ address: String) {
         guard let link = Weblink.openable(address) else { return }
         services.links.open(link)

@@ -39,7 +39,8 @@ struct EditScreen: View {
                     Meter(form.strength)
                     QuietButton("Generate a password…") { generating = true }
                     Gap(Sp.s)
-                    Field("Web address", text: $form.url, keyboard: .URL, supporting: form.urlNote, error: !form.urlProblem.isEmpty)
+                    Field("Address", text: $form.url, keyboard: .URL, supporting: form.urlNote, error: !form.urlProblem.isEmpty,
+                          placeholder: EntryForm.urlPlaceholder)
                 }
                 Gap(Sp.m)
                 Card {

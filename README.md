@@ -10,6 +10,33 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.5: the Address field takes ssh://, sftp:// and rdp://
+
+As on the PC (Windows and Linux 5.2.1) and on Android 5.1.5: an entry's
+*Web address* is now called **Address**, and besides a web address
+(`https://…`, `http://…`, or a bare `github.com/login`, which gets
+`https://` in front) it takes the address of an SSH, SFTP or remote-desktop
+login: `ssh://192.168.222.133`, `ssh://user@host:2222`, `sftp://host/path`,
+`rdp://10.0.0.5`. It is kept as typed (the scheme in lower case) and shown
+in full, with **Copy** only:
+
+- **never opened:** an `ssh://`, `sftp://` or `rdp://` address has no
+  **Open**; it is never handed to `UIApplication.open`, so no other app is
+  started. Only `http://` and `https://` addresses open.
+- **never autofilled:** AutoFill never suggests such an entry, on any site
+  or app, not even one on the same host or IP address.
+- **nothing else:** every other scheme (`ftp:`, `file:`, `mailto:`,
+  `javascript:` and the like) is refused, as before, and every address needs
+  a host. An import keeps an `ssh://`, `sftp://` or `rdp://` address, and
+  drops any other that is not a web address, as before.
+- **an IP address matches only itself:** AutoFill no longer suggests an
+  entry for `10.3` on `10.10.10.3`; an IP address is never a "subdomain" of
+  another one.
+
+The stored field is unchanged (`url`), so a vault stays readable by every
+5.x app. An older app shows such an address, but its edit form will not
+save the entry until the address is changed.
+
 ## New in 5.1.4: a faster sync
 
 The sync speed-ups of SecretSpace 5.1.4 on the PC:

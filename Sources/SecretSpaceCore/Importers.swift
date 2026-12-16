@@ -1,10 +1,25 @@
 import Foundation
 
-/// An entry's web address (the PC's weblink.py): only http and https are
-/// ever links. The address comes from the vault, and a shared vault can be
+/// An entry's address (the PC's weblink.py). The field takes web addresses
+/// (http, https) and, since 5.1.5, the addresses of an SSH, SFTP or
+/// remote-desktop login (ssh, sftp, rdp). Only http and https are ever
+/// opened; an ssh://, sftp:// or rdp:// address is shown and copied, never
+/// handed to UIApplication.open, and AutoFill never offers its entry
+/// (Matching). The address comes from the vault, and a shared vault can be
 /// written by other people.
 public enum Weblink {
     public static let MAX_CHARS = 2048
+    /// The schemes a link may use: the only ones ever opened.
+    public static let SCHEMES = ["http", "https"]
+    /// Schemes the field also takes, for copying only: never opened, never offered by AutoFill.
+    public static let COPY_ONLY_SCHEMES = ["ssh", "sftp", "rdp"]
+    /// Every scheme the field takes.
+    public static let ALLOWED_SCHEMES = SCHEMES + COPY_ONLY_SCHEMES
+    /// What the form says about any other scheme.
+    public static let SCHEME_PROBLEM = "only http://, https://, ssh://, sftp:// and rdp:// addresses can be saved."
+
+    /// Where Python's urlsplit raises ValueError: a bad port, or brackets that are not an IPv6 address.
+    struct Unreadable: Error {}
 
     static func isSchemeName(_ s: Substring) -> Bool {
         let u = Array(s.unicodeScalars)
@@ -16,19 +31,21 @@ public enum Weblink {
         c.properties.numericType == .decimal || c.properties.numericType == .digit
     }
 
-    /// (address to store, problem for the form or ""): weblink.clean.
+    /// (address to store, problem for the form or ""): weblink.clean. A bare
+    /// github.com/login gets https:// in front; an ssh://, sftp:// or rdp://
+    /// address is kept as typed, its scheme in lower case.
     public static func clean(_ text: String?) -> (String, String) {
         var value = Py.strip(text ?? "")
         if value.isEmpty { return ("", "") }
         if Py.len(value) > MAX_CHARS { return (value, "the address is too long.") }
-        if value.unicodeScalars.contains(where: { Py.isSpace($0) }) { return (value, "a web address has no spaces.") }
+        if value.unicodeScalars.contains(where: { Py.isSpace($0) }) { return (value, "an address has no spaces.") }
         if !value.contains("://") {
             if let colon = value.firstIndex(of: ":") {
                 let scheme = value[..<colon].lowercased()
                 let after = value[value.index(after: colon)...].unicodeScalars.first
                 // "localhost:8080" and "10.0.0.1:443" are a host and a port, not a scheme.
                 if !scheme.isEmpty && !(after.map(pyIsDigit) ?? false) {
-                    return (value, "only http:// and https:// addresses can be links.")
+                    return (value, SCHEME_PROBLEM)
                 }
             }
             value = "https://" + value
@@ -36,15 +53,41 @@ public enum Weblink {
         let colon = value.firstIndex(of: ":")!
         let head = value[..<colon]
         let scheme = isSchemeName(head) ? head.lowercased() : ""
-        if scheme != "http" && scheme != "https" { return (value, "only http:// and https:// addresses can be links.") }
-        if (hostname(value) ?? "").isEmpty { return (value, "the address has no site name in it.") }
+        let host: String?
+        do {
+            // urlsplit's .hostname and .port: "ssh:10.0.0.5" is read as host "ssh" and a port that is no number.
+            host = scheme.isEmpty ? nil : try hostAndPort(value[value.index(after: colon)...])
+        } catch {
+            return (value, "the address cannot be read.")
+        }
+        if !ALLOWED_SCHEMES.contains(scheme) { return (value, SCHEME_PROBLEM) }
+        if (host ?? "").isEmpty { return (value, "the address has no site or host name in it.") }
+        if COPY_ONLY_SCHEMES.contains(scheme) { value = scheme + String(value[colon...]) }
         return (value, "")
     }
 
-    /// The address if it is safe to hand to a browser, else nil.
+    /// The scheme of a stored address, lower case ("" when it has none).
+    public static func scheme(_ address: String?) -> String {
+        let value = Py.strip(address ?? "")
+        guard let r = value.range(of: "://") else { return "" }
+        return value[..<r.lowerBound].lowercased()
+    }
+
+    /// Is this an ssh://, sftp:// or rdp:// address: shown and copied, never opened?
+    public static func copyOnly(_ address: String?) -> Bool { COPY_ONLY_SCHEMES.contains(scheme(address)) }
+
+    /// The address if it is safe to hand to a browser, else nil: only ever an http or https address.
     public static func openable(_ address: String?) -> String? {
         let (v, problem) = clean(address)
-        return !v.isEmpty && problem.isEmpty ? v : nil
+        guard !v.isEmpty, problem.isEmpty, let colon = v.firstIndex(of: ":"),
+              SCHEMES.contains(v[..<colon].lowercased()) else { return nil }
+        return v
+    }
+
+    /// The address as the field would store it, or "" when the field would refuse it (for imports).
+    public static func storable(_ address: String?) -> String {
+        let (v, problem) = clean(address)
+        return problem.isEmpty ? v : ""
     }
 
     /// urlsplit(value).hostname, for an address with a scheme.
@@ -61,6 +104,86 @@ public enum Weblink {
             name = String(host.prefix { $0 != ":" })
         }
         return name.isEmpty ? nil : name.lowercased()
+    }
+
+    /// urlsplit(...).hostname of what follows the scheme's colon, reading .port as well:
+    /// throws where Python raises ValueError; nil when there is no "//" (no host).
+    static func hostAndPort(_ rest: Substring) throws -> String? {
+        guard rest.hasPrefix("//") else { return nil }
+        let netloc = rest.dropFirst(2).prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        if netloc.contains("[") != netloc.contains("]") { throw Unreadable() }
+        let hostinfo = netloc.split(separator: "@", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+        let name: String
+        var port: Substring
+        if let open = hostinfo.firstIndex(of: "[") {
+            guard open == hostinfo.startIndex else { throw Unreadable() }
+            let inside = hostinfo[hostinfo.index(after: open)...]
+            name = String(inside.prefix { $0 != "]" })
+            if let close = inside.firstIndex(of: "]") {
+                let after = inside[inside.index(after: close)...]
+                if !after.isEmpty && !after.hasPrefix(":") { throw Unreadable() }
+                port = after.dropFirst()
+            } else {
+                port = ""
+            }
+            let address = name.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            if !Ip.isV6(address) { throw Unreadable() }
+        } else if let c = hostinfo.firstIndex(of: ":") {
+            name = String(hostinfo[..<c])
+            port = hostinfo[hostinfo.index(after: c)...]
+        } else {
+            name = hostinfo
+            port = ""
+        }
+        if !port.isEmpty {
+            guard port.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }) else { throw Unreadable() }
+            while port.count > 1 && port.hasPrefix("0") { port = port.dropFirst() }
+            guard port.count <= 5, let n = Int(port), n <= 65535 else { throw Unreadable() }
+        }
+        return name.isEmpty ? nil : name.lowercased()
+    }
+}
+
+/// IP addresses as Python's ipaddress.ip_address reads them, without asking DNS.
+public enum Ip {
+    /// A dotted IPv4 address: four numbers 0-255, no leading zeros.
+    public static func isV4(_ text: String) -> Bool {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { p in
+            !p.isEmpty && p.count <= 3 && p.unicodeScalars.allSatisfy { ("0"..."9").contains($0) }
+                && (p.count == 1 || !p.hasPrefix("0")) && Int(p)! <= 255
+        }
+    }
+
+    /// An IPv6 address: up to eight hex groups, one "::" at most, an IPv4 address as the last two allowed.
+    public static func isV6(_ text: String) -> Bool {
+        if text.isEmpty || text.filter({ $0 == ":" }).count < 2 { return false }
+        let halves = text.components(separatedBy: "::")
+        if halves.count > 2 { return false }
+        func groups(_ part: String) -> [String] {
+            part.isEmpty ? [] : part.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        }
+        let all = groups(halves[0]) + (halves.count == 2 ? groups(halves[1]) : [])
+        var count = 0
+        for (i, g) in all.enumerated() {
+            if i == all.count - 1 && g.contains(".") {
+                if !isV4(g) { return false }
+                count += 2
+            } else {
+                let hex = g.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) || ("A"..."F").contains($0) }
+                if g.isEmpty || g.count > 4 || !hex { return false }
+                count += 1
+            }
+        }
+        return halves.count == 2 ? count < 8 : count == 8
+    }
+
+    /// ipaddress.ip_address(host.strip("[]")) succeeds.
+    public static func isIp(_ host: String) -> Bool {
+        var h = Substring(host)
+        while h.hasPrefix("[") { h = h.dropFirst() }
+        while h.hasSuffix("]") { h = h.dropLast() }
+        return isV4(String(h)) || isV6(String(h))
     }
 }
 

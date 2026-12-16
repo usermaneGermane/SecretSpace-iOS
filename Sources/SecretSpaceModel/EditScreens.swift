@@ -41,9 +41,11 @@ public final class EntryForm {
     public var totpProblem: String { Totp.check(totp) }
     public var cleanUrl: String { Weblink.clean(url).0 }
     public var urlProblem: String { Weblink.clean(url).1 }
-    /// The note under the web address: the problem, or the example; its first letter a capital.
+    /// The hint inside the empty Address field.
+    public static let urlPlaceholder = "e.g. github.com/login or ssh://192.168.1.10"
+    /// The note under the address: the problem, or what it takes; its first letter a capital.
     public var urlNote: String {
-        let text = urlProblem.isEmpty ? "Optional, e.g. github.com/login" : urlProblem
+        let text = urlProblem.isEmpty ? "Optional: a web address, or an ssh://, sftp:// or rdp:// one" : urlProblem
         return text.prefix(1).uppercased() + text.dropFirst()
     }
     public var totpNote: String { totpProblem.isEmpty ? "The text under the site's QR code, or an otpauth:// link" : totpProblem }

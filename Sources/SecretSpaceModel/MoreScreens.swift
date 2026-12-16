@@ -115,7 +115,7 @@ extension AppModel {
         guard let local = c.local, let remote = c.remote else { return nil }
         let differ = Entries.changedFields(local, remote)
         if differ.isEmpty { return nil }
-        return "Differs in: " + differ.map { $0 == "site" ? "name" : $0 == "totp" ? "2FA" : $0 == "url" ? "web address" : $0 }
+        return "Differs in: " + differ.map { $0 == "site" ? "name" : $0 == "totp" ? "2FA" : $0 == "url" ? "address" : $0 }
             .joined(separator: ", ")
     }
 

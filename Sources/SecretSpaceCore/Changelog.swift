@@ -455,7 +455,7 @@ public enum Changelog {
 
     // ------------------------------------------------------------------ for the screen
     static let FIELD_LABELS = ["site": "name", "username": "username", "password": "password",
-                               "notes": "notes", "totp": "2FA", "url": "web address"]
+                               "notes": "notes", "totp": "2FA", "url": "address"]
 
     /// A line as a sentence without its author: “changed the password of “Mail”” (changelog.describe).
     public static func describe(_ line: Obj) -> String {
