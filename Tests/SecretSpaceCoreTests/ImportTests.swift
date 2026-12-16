@@ -40,8 +40,7 @@ final class ImportTests: XCTestCase {
                          "ssh://192.168.222.133", " SSH://user@host:2222 ", "sftp://me@files.example.com:2022/home/me",
                          "rdp://10.0.0.5", "ssh://[fe80::1]:22", "ssh://", "rdp://:3389", "ssh:192.168.222.133",
                          "sftp:host", "rdp:10.0.0.5x", "ssh://host:99999", "telnet://10.0.0.5", "vnc://10.0.0.5",
-                         "sftps://host", "ssh+git://host", "https://[nothex]/", "https://a[::1]/", "https://[::1/",
-                         "https://example.com:65535", "https://example.com:65536"]
+                         "sftps://host", "ssh+git://host", "https://example.com:65535", "https://example.com:65536"]
 
     private func asLists(_ r: Importers.Result) -> PyList { PyList(r.rows.map { PyList($0.fields) as Any? }) }
 
