@@ -35,13 +35,20 @@ final class ImportTests: XCTestCase {
     private let links = ["", "  github.com/login ", "localhost:8080", "10.0.0.1:443/x", "javascript:alert(1)",
                          "mailto:x@y", "http://", "https://[::1]:443/x", "ftp://a.example", "a b", "1http://x.example",
                          "HTTPS://Example.COM/", "https://user@host.example:8443/p?q#f", "https://:80",
-                         String(repeating: "x", count: 2049)]
+                         String(repeating: "x", count: 2049),
+                         // 5.1.5: ssh://, sftp:// and rdp:// are kept, every other scheme still refused.
+                         "ssh://192.168.222.133", " SSH://user@host:2222 ", "sftp://me@files.example.com:2022/home/me",
+                         "rdp://10.0.0.5", "ssh://[fe80::1]:22", "ssh://", "rdp://:3389", "ssh:192.168.222.133",
+                         "sftp:host", "rdp:10.0.0.5x", "ssh://host:99999", "telnet://10.0.0.5", "vnc://10.0.0.5",
+                         "sftps://host", "ssh+git://host", "https://[nothex]/", "https://a[::1]/", "https://[::1/",
+                         "https://example.com:65535", "https://example.com:65536"]
 
     private func asLists(_ r: Importers.Result) -> PyList { PyList(r.rows.map { PyList($0.fields) as Any? }) }
 
     func testWebAddressesAsOnThePc() {
         XCTAssertTrue(Weblink.clean("github.com/login") == ("https://github.com/login", ""))
-        XCTAssertEqual(Weblink.clean("javascript:alert(1)").1, "only http:// and https:// addresses can be links.")
+        XCTAssertEqual(Weblink.clean("javascript:alert(1)").1,
+                       "only http://, https://, ssh://, sftp:// and rdp:// addresses can be saved.")
         XCTAssertNil(Weblink.openable("file:///etc/passwd"))
         XCTAssertEqual(Weblink.openable("localhost:8080"), "https://localhost:8080")
     }
@@ -97,16 +104,19 @@ final class ImportTests: XCTestCase {
         // A quote inside a password, as Chrome writes it: doubled. (The PC's csv.Sniffer may decide the
         // file has no doubled quotes and read `"a""b"` as `a"b"`; the phone reads it as the format says.)
         let parsed = try Importers.parse("chrome.csv", corpus[0].1 + "GitHub,,alice,\"p,w1\",\r\n" +
-                                         "Quote,,q,\"a\"\"b\",\r\njavascript,javascript:alert(1),x,y,\r\n")
+                                         "Quote,,q,\"a\"\"b\",\r\njavascript,javascript:alert(1),x,y,\r\n" +
+                                         "Server,SSH://192.168.222.133,root,s5h,\r\nFiles,ftp://files.example,f,tp,\r\n")
         let plan = open.planImport(p, parsed)
         XCTAssertEqual(plan.duplicates, 2, "the one already here, and the one twice in the file")
-        XCTAssertEqual(plan.rows.map { $0.site }, ["mail.example.com", "Quote", "javascript"])
-        XCTAssertEqual(try open.importRows(p, plan.rows), 3)
+        XCTAssertEqual(plan.rows.map { $0.site }, ["mail.example.com", "Quote", "javascript", "Server", "Files"])
+        XCTAssertEqual(try open.importRows(p, plan.rows), 5)
         var byName: [String: Obj] = [:]
         for e in Entries.accountsOf(open.data[p]!) { byName[Py.text(e, "site")] = e }
         XCTAssertEqual(byName["mail.example.com"]!["url"] as? String, "https://mail.example.com/")
         XCTAssertEqual(byName["Quote"]!["password"] as? String, "a\"b")
         XCTAssertEqual(Py.text(byName["javascript"]!, "url"), "", "a non-web address is not kept as a link")
+        XCTAssertEqual(Py.text(byName["Server"]!, "url"), "ssh://192.168.222.133", "an ssh address is kept, as on the PC")
+        XCTAssertEqual(Py.text(byName["Files"]!, "url"), "", "an ftp address is still dropped")
         XCTAssertEqual(open.planImport(p, parsed).rows.count, 0)
         XCTAssertEqual(Changelog.linesOf(open.data[p]).last!["action"] as? String, "added")
     }

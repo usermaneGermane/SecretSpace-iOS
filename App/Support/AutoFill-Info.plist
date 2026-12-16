@@ -7,12 +7,12 @@
 	<key>CFBundleDisplayName</key>
 	<string>SecretSpace</string>
 	<key>CFBundleShortVersionString</key>
-	<string>5.1.4</string>
-	<!-- The build number: major * 10000 + minor * 100 + patch (5.1.4 = 50104), so it always grows with
+	<string>5.1.5</string>
+	<!-- The build number: major * 10000 + minor * 100 + patch (5.1.5 = 50105), so it always grows with
 	     the version. xtool sets "1" unless this file names one; the app and AutoFill must match
 	     (VersionTests checks both files). -->
 	<key>CFBundleVersion</key>
-	<string>50104</string>
+	<string>5.1.5</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>SecretSpace syncs with your own SecretSpace server on your network.</string>
 	<key>NSExtension</key>

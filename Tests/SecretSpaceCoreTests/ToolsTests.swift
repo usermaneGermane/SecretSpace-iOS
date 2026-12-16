@@ -96,6 +96,40 @@ final class MatchingTests: XCTestCase {
                        "a site needs the web address")
     }
 
+    func testAnIpAddressMatchesOnlyItself() {
+        let safari = "com.apple.mobilesafari"
+        XCTAssertTrue(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "10.10.10.3", appId: safari))
+        XCTAssertTrue(Matching.matches(entry("Server", "10.10.10.3:59872"), webDomain: "10.10.10.3", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Server", "https://10.3"), webDomain: "10.10.10.3", appId: safari),
+                       "an IP address is not a subdomain")
+        XCTAssertFalse(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "110.10.10.3", appId: safari),
+                       "another IP address")
+        XCTAssertFalse(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "10.3", appId: safari))
+        XCTAssertTrue(Matching.matches(entry("Router", "https://[fe80::1]"), webDomain: "fe80::1", appId: safari))
+    }
+
+    func testAnSshSftpOrRdpEntryIsNeverOffered() {
+        let safari = "com.apple.mobilesafari"
+        XCTAssertFalse(Matching.matches(entry("Server", "ssh://192.168.222.133"), webDomain: "192.168.222.133", appId: safari),
+                       "an ssh address is not a web page, on the same IP neither")
+        XCTAssertFalse(Matching.matches(entry("Host", "ssh://user@host.example:2222"), webDomain: "host.example", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Server", "SSH://192.168.222.133"), webDomain: "192.168.222.133", appId: safari),
+                       "the scheme in capitals is still ssh")
+        XCTAssertFalse(Matching.matches(entry("Files", "sftp://files.example/home/me"), webDomain: "files.example", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Files", "sftp://files.example"), webDomain: "www.files.example", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Desktop", "rdp://10.0.0.5"), webDomain: "10.0.0.5", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Files", "ftp://files.example"), webDomain: "files.example", appId: safari),
+                       "only http(s) or no scheme counts")
+        XCTAssertFalse(Matching.matches(entry("Termius", "ssh://termius.example"), webDomain: nil, appId: "com.termius.ios"),
+                       "nor for an app")
+        XCTAssertFalse(Matching.matches(entry("Netflix", "rdp://10.0.0.5"), webDomain: nil, appId: "com.netflix.Netflix"))
+        XCTAssertTrue(Matching.matches(entry("Server", "192.168.222.133"), webDomain: "192.168.222.133", appId: safari),
+                      "a bare IP is a web address")
+        XCTAssertTrue(Matching.isWebAddress("HTTP://bank.example"))
+        XCTAssertTrue(Matching.isWebAddress(""))
+        XCTAssertFalse(Matching.isWebAddress(" rdp://10.0.0.5"))
+    }
+
     func testAnAppMatchesByTheWordsOfItsId() {
         XCTAssertTrue(Matching.matches(entry("Netflix"), webDomain: nil, appId: "com.netflix.mediaclient"))
         XCTAssertTrue(Matching.matches(entry("ProtonMail"), webDomain: nil, appId: "ch.protonmail.android"))
