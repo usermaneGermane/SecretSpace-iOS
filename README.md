@@ -10,6 +10,23 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.6: the 2FA secret is hidden while editing
+
+As on the PC (Windows and Linux 5.3.0): an entry's edit screen no longer
+shows its 2FA secret in clear text. The field hides it with dots, like the
+password, and has **Show** / **Hide** beside it:
+
+- **a saved secret** (editing an entry that has one) is shown only after
+  your master password, asked every time, as for the 2FA code on the
+  entry's screen. Face ID does not count. **Hide** never asks.
+- **a secret being typed** (a new entry, one without a saved secret, after
+  the field was emptied, or one just scanned from a QR code) is your own
+  and shows at once.
+
+The note under the field says which: *Hidden like the password. Show asks
+for your master password.*, or *Hidden like the password.* Nothing else
+changes: the screen keeps its look and the stored entry is unchanged.
+
 ## New in 5.1.5: the Address field takes ssh://, sftp:// and rdp://
 
 As on the PC (Windows and Linux 5.2.1) and on Android 5.1.5: an entry's

@@ -12,8 +12,16 @@ public final class EntryForm {
     public var username: String
     public var password: String
     public var url: String
-    public var totp: String
+    /// The 2FA secret as typed; once emptied, what is typed from then on is the user's own (`totpTyped`).
+    public var totp: String { didSet { if totp.isEmpty { totpTyped = true } } }
     public var notes: String
+    /// The 2FA secret as saved with the entry (trimmed); empty for a new entry or one without.
+    public let savedTotp: String
+    /// The 2FA secret in the field is the user's own: a new entry, none saved, or the field emptied (or a QR code
+    /// scanned) since. It shows at once; a saved one only after the master password (the PC's 5.3.0).
+    public private(set) var totpTyped: Bool
+    /// The 2FA secret field shows its text (else dots, like the password); hidden whenever the form opens.
+    public private(set) var totpShown = false
     /// The vault a new entry goes to.
     public var target: String
 
@@ -27,6 +35,8 @@ public final class EntryForm {
         url = Py.text(entry, "url")
         totp = Py.text(entry, "totp")
         notes = Py.text(entry, "notes")
+        savedTotp = AppModel.trim(Py.text(entry, "totp"))
+        totpTyped = savedTotp.isEmpty
         target = vaultId
     }
 
@@ -48,7 +58,36 @@ public final class EntryForm {
         let text = urlProblem.isEmpty ? "Optional: a web address, or an ssh://, sftp:// or rdp:// one" : urlProblem
         return text.prefix(1).uppercased() + text.dropFirst()
     }
-    public var totpNote: String { totpProblem.isEmpty ? "The text under the site's QR code, or an otpauth:// link" : totpProblem }
+    /// Under a saved 2FA secret (the PC's TOTP_HINT, 5.3.0): it is shown only after the master password.
+    public static let totpHint = "Hidden like the password. Show asks for your master password."
+    /// Under a 2FA secret being typed: a new entry, or none saved yet (the PC's TOTP_HINT_NEW).
+    public static let totpHintNew = "Hidden like the password."
+    /// The hint inside the empty 2FA secret field (the note under it said this before 5.1.6).
+    public static let totpPlaceholder = "The text under the site's QR code, or an otpauth:// link"
+    /// The note under the 2FA secret: the problem, or how it is hidden.
+    public var totpNote: String {
+        totpProblem.isEmpty ? (savedTotp.isEmpty ? Self.totpHintNew : Self.totpHint) : totpProblem
+    }
+
+    /// Show needs the master password: the field still holds (part of) the saved secret. Asked every time; Face ID
+    /// does not count (on the PC, Windows Hello does not).
+    public var totpShowAsks: Bool { !totpTyped && !AppModel.trim(totp).isEmpty }
+
+    /// Show tapped by the 2FA secret: shown at once when it is the user's own. True when the master password must
+    /// be asked first (then `showTotp(model, password:)`).
+    public func tapShowTotp() -> Bool {
+        if totpShowAsks { return true }
+        totpShown = true
+        return false
+    }
+
+    /// The master password typed for Show: the secret shows only when it is right (the 2FA code's check).
+    public func showTotp(_ model: AppModel, password: String) {
+        model.checkToShowCode(password: password) { [weak self] in self?.totpShown = true }
+    }
+
+    /// Hide never asks.
+    public func hideTotp() { totpShown = false }
     public var strength: (String, Double) { Passwords.strength(password) }
 
     public func canSave(_ model: AppModel) -> Bool {
@@ -79,6 +118,7 @@ public final class EntryForm {
         let problem = Totp.check(found)
         if problem.isEmpty {
             totp = found
+            totpTyped = true        // scanned just now: the user's own, as one typed
             return true
         }
         model.say("That QR code is not a 2FA code: \(problem)")
