@@ -318,23 +318,29 @@ public struct RowCard: View {
 // ---------------------------------------------------------------------- fields
 /// A text field as on the PC: its caption above, the field filled with the
 /// input colour, a green line while typing in it, a note below.
+/// A secret one has Show / Hide; `revealed` and `toggle` let the caller decide
+/// (the 2FA secret: a saved one asks for the master password first).
 public struct Field: View {
     @Environment(\.look) private var look
     let label: String
     @Binding var text: String
     let secret: Bool, multiline: Bool, keyboard: UIKeyboardType, supporting: String?, error: Bool, showLabel: Bool
     let mono: Bool, placeholder: String?, uppercase: Bool
-    @State private var shown = false
+    let revealed: Bool?, toggle: (() -> Void)?
+    @State private var ownShown = false
     @FocusState private var focused: Bool
+
+    private var shown: Bool { revealed ?? ownShown }
 
     public init(_ label: String, text: Binding<String>, secret: Bool = false, multiline: Bool = false,
                 keyboard: UIKeyboardType = .default, supporting: String? = nil, error: Bool = false, showLabel: Bool = true,
-                mono: Bool = false, placeholder: String? = nil, uppercase: Bool = false) {
+                mono: Bool = false, placeholder: String? = nil, uppercase: Bool = false,
+                revealed: Bool? = nil, toggle: (() -> Void)? = nil) {
         self.label = label
         _text = text
         self.secret = secret; self.multiline = multiline; self.keyboard = keyboard; self.supporting = supporting
         self.error = error; self.showLabel = showLabel; self.mono = mono; self.placeholder = placeholder
-        self.uppercase = uppercase
+        self.uppercase = uppercase; self.revealed = revealed; self.toggle = toggle
     }
 
     private var hint: Text {
@@ -365,7 +371,7 @@ public struct Field: View {
                     .autocorrectionDisabled(secret || keyboard != .default || mono)
                     .accessibilityLabel(label)
                 if secret {
-                    Button(shown ? "Hide" : "Show") { shown.toggle() }
+                    Button(shown ? "Hide" : "Show") { if let toggle { toggle() } else { ownShown.toggle() } }
                         .font(Typo.label).foregroundStyle(look.muted)
                 }
             }

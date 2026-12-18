@@ -13,6 +13,8 @@ struct EditScreen: View {
     @State private var form: EntryForm
     @State private var generating = false
     @State private var scanning = false
+    @State private var askingSecret = false
+    @State private var masterPassword = ""
     @Environment(\.look) private var look
 
     init(model: AppModel, vaultId: String, entryId: String?) {
@@ -44,7 +46,11 @@ struct EditScreen: View {
                 }
                 Gap(Sp.m)
                 Card {
-                    Field("2FA secret", text: $form.totp, supporting: form.totpNote, error: !form.totpProblem.isEmpty)
+                    // hidden like the password; a saved one shows only after the master password (the PC's 5.3.0)
+                    Field("2FA secret", text: $form.totp, secret: true, supporting: form.totpNote, error: !form.totpProblem.isEmpty,
+                          placeholder: EntryForm.totpPlaceholder, revealed: form.totpShown) {
+                        if form.totpShown { form.hideTotp() } else if form.tapShowTotp() { masterPassword = ""; askingSecret = true }
+                    }
                     QuietButton("Scan the QR code") { model.startScan { scanning = true } }
                     Gap(Sp.s)
                     Field("Notes", text: $form.notes, multiline: true)
@@ -54,6 +60,27 @@ struct EditScreen: View {
             }
         }
         .dialog(generating) { if generating { GeneratorDialog(dismiss: { generating = false }) { form.password = $0; generating = false } } }
+        .dialog(askingSecret) {
+            if askingSecret {
+                // the 2FA code's dialog (EntryScreens' TotpCard): asked every time, Face ID does not count
+                DialogBox("Show 2FA secret", dismiss: { askingSecret = false }) {
+                    Text("Enter your master password to see the 2FA secret of “\(String(form.site.prefix(40)))”. " +
+                         "SecretSpace asks every time.").font(Typo.body).foregroundStyle(look.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Gap(Sp.s)
+                    Field("Master password", text: $masterPassword, secret: true)
+                } buttons: {
+                    QuietButton("Cancel") { askingSecret = false }
+                    MainButton("Show secret") {
+                        let typed = masterPassword
+                        masterPassword = ""
+                        askingSecret = false
+                        form.showTotp(model, password: typed)
+                    }
+                    .disabled(masterPassword.isEmpty)
+                }
+            }
+        }
         .fullScreenCover(isPresented: $scanning) {
             ScanView(found: { text in
                 scanning = false

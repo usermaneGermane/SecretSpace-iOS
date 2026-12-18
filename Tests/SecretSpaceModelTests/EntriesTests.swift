@@ -177,6 +177,71 @@ final class EntriesTests: XCTestCase {
         XCTAssertEqual(phone.pasteboard.string, "something the user copied elsewhere", "only what this app put there is cleared")
     }
 
+    /// 5.1.6 (the PC's 5.3.0): the edit screen's 2FA secret is hidden like the password; a saved one shows only after
+    /// the master password, every time; one being typed shows at once; Hide never asks.
+    func testTheTwoFactorSecretIsHiddenWhileEditing() {
+        let (_, m) = phone("secret")
+        let secret = "JBSWY3DPEHPK3PXP"
+        add(m, "Mail", totp: secret)
+        add(m, "Bank")
+        let vid = m.open!.account.personalId
+
+        // a saved secret: hidden, and Show asks for the master password
+        let form = EntryForm(m, vaultId: vid, entryId: m.entry("Mail")!["id"] as? String)
+        XCTAssertEqual(form.savedTotp, secret)
+        XCTAssertEqual(form.totp, secret, "kept in the field, only hidden")
+        XCTAssertFalse(form.totpShown)
+        XCTAssertTrue(form.totpShowAsks)
+        XCTAssertEqual(form.totpNote, "Hidden like the password. Show asks for your master password.")
+        XCTAssertTrue(form.tapShowTotp(), "the master password is asked first")
+        XCTAssertFalse(form.totpShown, "nothing shown before it is given")
+        form.showTotp(m, password: "nope")
+        XCTAssertFalse(form.totpShown)
+        XCTAssertEqual(m.message, "That is not the master password.")
+        form.showTotp(m, password: "pw")
+        XCTAssertTrue(form.totpShown)
+        form.hideTotp()
+        XCTAssertFalse(form.totpShown, "Hide never asks")
+        XCTAssertTrue(form.tapShowTotp(), "asked every time, not once per screen")
+        XCTAssertFalse(form.totpShown)
+
+        // changed in part: still (part of) the saved one, so still asked
+        form.totp = String(secret.dropLast(4))
+        XCTAssertTrue(form.tapShowTotp())
+        XCTAssertFalse(form.totpShown)
+        // emptied first: what is typed from then on is the user's own
+        form.totp = ""
+        form.totp = "NEWSECRETNEWSECR"
+        XCTAssertFalse(form.totpShowAsks)
+        XCTAssertFalse(form.tapShowTotp(), "shown at once")
+        XCTAssertTrue(form.totpShown)
+        XCTAssertEqual(form.totpNote, EntryForm.totpHint, "the note goes by what is saved")
+
+        // a new entry, and one without a saved secret: shown at once
+        let fresh = EntryForm(m, vaultId: vid, entryId: nil)
+        XCTAssertEqual(fresh.totpNote, "Hidden like the password.")
+        fresh.totp = secret
+        XCTAssertFalse(fresh.tapShowTotp())
+        XCTAssertTrue(fresh.totpShown)
+        let none = EntryForm(m, vaultId: vid, entryId: m.entry("Bank")!["id"] as? String)
+        XCTAssertEqual(none.totpNote, EntryForm.totpHintNew)
+        none.totp = secret
+        XCTAssertFalse(none.tapShowTotp())
+        XCTAssertTrue(none.totpShown)
+
+        // a QR code scanned over a saved secret is the user's own too
+        let scanned = EntryForm(m, vaultId: vid, entryId: m.entry("Mail")!["id"] as? String)
+        XCTAssertTrue(scanned.totpShowAsks)
+        XCTAssertTrue(scanned.scanned("otpauth://totp/Site:me?secret=GEZDGNBVGY3TQOJQ&issuer=Site", m))
+        XCTAssertFalse(scanned.tapShowTotp())
+        XCTAssertTrue(scanned.totpShown)
+
+        // the problem still comes first under the field
+        let bad = EntryForm(m, vaultId: vid, entryId: m.entry("Mail")!["id"] as? String)
+        bad.totp = "not base32 !!"
+        XCTAssertEqual(bad.totpNote, bad.totpProblem)
+    }
+
     func testTheTwoFactorCodeIsHiddenUntilTheMasterPasswordIsGiven() {
         let (_, m) = phone("totp")
         let secret = "JBSWY3DPEHPK3PXP"
