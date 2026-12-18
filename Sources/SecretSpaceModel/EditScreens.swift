@@ -62,8 +62,8 @@ public final class EntryForm {
     public static let totpHint = "Hidden like the password. Show asks for your master password."
     /// Under a 2FA secret being typed: a new entry, or none saved yet (the PC's TOTP_HINT_NEW).
     public static let totpHintNew = "Hidden like the password."
-    /// The hint inside the empty 2FA secret field (the note under it said this before 5.1.6).
-    public static let totpPlaceholder = "The text under the site's QR code, or an otpauth:// link"
+    /// The hint inside the empty 2FA secret field (the PC's placeholder, 5.3.0).
+    public static let totpPlaceholder = "the secret or otpauth:// link the site shows"
     /// The note under the 2FA secret: the problem, or how it is hidden.
     public var totpNote: String {
         totpProblem.isEmpty ? (savedTotp.isEmpty ? Self.totpHintNew : Self.totpHint) : totpProblem
