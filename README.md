@@ -53,6 +53,44 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.7: the stored Secret Key is locked to this iPhone
+
+After the first sign-in the phone keeps your account's Secret Key, so that
+unlocking needs only the master password. Until 5.1.6 it was sealed under the
+master password alone: someone with a copy of the app's files (or of a phone
+backup) could try passwords against it on a computer of their own. Now it
+needs **two** things, your master password and a **device key** that only this
+iPhone has:
+
+- The device key is 32 random bytes in this iPhone's Keychain, one per
+  account: a generic password item (service
+  `io.github.usermanegermane.secretspace.device-key`), readable only while
+  the phone is unlocked, for this device only
+  (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), never synced to iCloud.
+  It is not in the app's files.
+- `account.json` holds the Secret Key in a record of the scheme `device`:
+  AES-256-GCM under HKDF-SHA256 of Argon2id(master password) and the device
+  key together, bound to the account. A short hash in the record names the
+  device key, so another key is not mistaken for a wrong password.
+- **An account already on the phone** is changed over at its next unlock with
+  the app (that one unlock takes a little longer), and the app says so once.
+  The new record is tried before it replaces the old one; if anything fails,
+  the old one stays and the unlock goes on.
+- **Keep your Emergency Kit.** On another iPhone (also one restored from this
+  one's backup), or after this one is reset, the app asks for the Secret Key
+  once. The PC does the same with a copy of the phone's account folder.
+- If the Keychain cannot be used, the Secret Key is kept as before (the
+  `password` scheme) and changed over at a later unlock. If the Keychain does
+  not answer at an unlock, the app says so, changes nothing and does not count
+  it as a wrong password.
+- AutoFill (the full build) reads the device key through the App Group. It
+  never changes how the Secret Key is kept.
+- Removing the account from the phone deletes its device key.
+
+A backup or copy made **before** the change still holds the old record, and
+updating does not change that copy: there the master password alone still
+protects the Secret Key and the vaults in that copy.
+
 ## New in 5.1.6: the 2FA secret is hidden while editing
 
 As on the PC (Windows and Linux 5.3.0): an entry's edit screen no longer
@@ -400,7 +438,7 @@ names where Swift allows:
 | `AccountCrypto`, `JSON`, `Bip39Words` | keys, keysets, vaults, names, the 12 words (`account_crypto`) |
 | `Py` | Python's dict and list, truthiness, `str()` and `json.dumps`, byte for byte: hashes and signatures are made of them |
 | `Disk`, `Times` | atomic files and backups, usernames, account.json as the PC writes it; dates as the PC shows them |
-| `SecretStore` | the Secret Key kept under the master password (`secret_store`, the "password" scheme) |
+| `SecretStore` | the Secret Key kept under the master password and this phone's device key (the "device" scheme, the iPhone's own), or under the password alone (`secret_store`, the "password" scheme) |
 | `Accounts` | `AccountStore`, `Account`, `VaultFile`: the PC's folder layout, vaults, contacts, the server address (`accounts`) |
 | `Entries`, `Changelog`, `Merge` | entries and their history, moves, the signed change log, the three-way merge (`vault`, `moves`, `changelog`, `sync`) |
 | `AccountServer` | the server's API v2 over HTTPS, with the server's own certificate pinned (`sync_client`) |
@@ -458,6 +496,10 @@ in memory only).
   added since is noticed (the enrolment's `evaluatedPolicyDomainState`) and
   turns it off, as Android's invalidated key does. The sealed password is a
   Keychain generic password item, this device only, never synced.
+- The device key of each account (`KeychainDeviceKeys`, 5.1.7): a Keychain
+  generic password item, this device only, never synced; in the App Group's
+  Keychain access group when the app has the App Group, so the AutoFill
+  extension can read it, else in the app's own.
 - The clipboard: `UIPasteboard`, local only (no Universal Clipboard), with
   an expiry of 30 seconds; whether it still holds this app's copy is told by
   its change count, never by reading it (that would show iOS's paste banner).
@@ -477,7 +519,8 @@ in memory only).
 user picks SecretSpace, unlocks and picks an entry (the site's first, a
 search for the rest). The extension is a process of its own, so it always
 asks for the master password: the copy Face ID opens is in the app's own
-Keychain, which the extension does not share.
+Keychain access group, which the extension does not share. Of the Keychain it
+reads only the account's device key (5.1.7), through the App Group.
 
 ## Waiting for the phone
 
@@ -517,6 +560,8 @@ What only an iPhone can show (`xtool dev` with the owner's Apple ID):
    Apple ID cannot have (a paid developer account can); then pick
    SecretSpace under Passwords and fill a site. Steps 1-4 work with the free
    build.
+6. The device key (5.1.7): unlock an account made with 5.1.6 (the notice comes
+   once), lock and unlock again; with AutoFill, that the extension unlocks it too.
 
 ## How it is kept in step with the PC
 
@@ -629,6 +674,7 @@ ends. Plain `xtool dev ...` stays the full build.
 | AutoFill extension (`PlugIns/SecretSpaceAutoFill.appex`) | yes | no |
 | App Group entitlement | yes | no: accounts and settings in the app's own container |
 | AutoFill Credential Provider entitlement | yes | no |
+| Device key for the stored Secret Key (5.1.7) | yes, in the App Group's Keychain access group | yes, in the app's own |
 | Face ID / Touch ID / passcode (Secure Enclave key in the Keychain), clipboard, camera, files, sharing, sync | yes | yes (none of them needs an entitlement) |
 
 Why:

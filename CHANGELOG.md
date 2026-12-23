@@ -2,6 +2,26 @@
 
 Every released version of SecretSpace-iOS, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-iOS/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [5.1.7](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.7) - 2026-12-23
+
+**SecretSpace for iPhone 5.1.7:** the Secret Key kept on the phone is now locked to this iPhone.
+
+- **Two things needed:** the stored Secret Key was sealed under the master password alone, so someone with a copy of the app's files or of a phone backup could try passwords on their own computer. It now also needs a device key that stays in this iPhone's Keychain: this device only, never synced to iCloud.
+- **By itself:** an account already on the phone is changed over at its next unlock, which takes a little longer that once. The app says so once. If anything fails, everything stays as it was and the account still opens.
+- **Keep your Emergency Kit:** another iPhone (also one restored from a backup), or this one after a reset, asks for the Secret Key once.
+- **Older backups:** a copy made before this version still holds the Secret Key under the master password alone.
+- Removing the account from the phone deletes its device key.
+
+Nothing else changes: no change to the vault format, the account on the server or the sync protocol.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.x app.
+
+**Files**
+- `SecretSpace-5.1.7-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.1.7-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
 ## [5.1.6](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.6) - 2026-12-18
 
 **SecretSpace for iPhone 5.1.6:** the 2FA secret is hidden in the edit screen.

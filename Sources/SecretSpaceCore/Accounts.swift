@@ -110,7 +110,8 @@ public final class AccountStore {
     /// Open an account: SecretKeyNeeded when this device does not hold the
     /// Secret Key and none was given, CryptoError("Wrong master password or
     /// Secret Key.") for a wrong one. A Secret Key typed in is stored once it
-    /// has opened the account.
+    /// has opened the account. A stored one in an older form is put in the
+    /// newer one (the device key, 5.1.7) once it has opened the account.
     public func unlock(_ username: String, _ password: String, secretKeyText: String? = nil) throws -> Account {
         var info = try readAnyInfo(username)
         if info.int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
@@ -132,7 +133,23 @@ public final class AccountStore {
             info = info.with(("secret_key", try secrets.protect(typed, username: username, password: password)))
             try writeInfo(username, info)
         }
-        return try Account(self, username, info, opened.keyset, secret, opened.loginKey)
+        let better = typed == nil ? upgradeSecret(username, info, secret, password) : nil
+        let account = try Account(self, username, better ?? info, opened.keyset, secret, opened.loginKey)
+        account.secretKeyUpgraded = better != nil
+        return account
+    }
+
+    /// The account's info with its Secret Key in a better record, written; nil
+    /// when nothing was changed (none to be had, or anything failed: the old
+    /// record stays). Only that record changes, and only if account.json still
+    /// holds the one that was opened (the AutoFill extension is a process of its own).
+    private func upgradeSecret(_ username: String, _ info: JSON, _ secret: Data, _ password: String) -> JSON? {
+        guard let old = info["secret_key"],
+              let record = secrets.upgraded(old, secret: secret, username: username, password: password),
+              let now = try? readAnyInfo(username), now["secret_key"]?.dumps() == old.dumps() else { return nil }
+        let fresh = now.with(("secret_key", record))
+        do { try writeInfo(username, fresh) } catch { return nil }
+        return fresh
     }
 
     /// The Secret Key this device keeps for an account, or SecretKeyNeeded --
@@ -205,13 +222,14 @@ public final class AccountStore {
         try writeInfo(username, info.with(("secret_key", try secrets.protect(secret, username: username, password: password))))
     }
 
-    /// Remove the account's folder. The caller has checked the password.
+    /// Remove the account's folder, then its device key. The caller has checked the password.
     public func deleteAccount(_ username: String) throws {
         let folder = try accountDir(username)
         if !folder.appendingPathComponent(Self.ACCOUNT_FILE).isFile {
             throw NotFoundError("There is no account \u{201C}\(username)\u{201D} on this device.")
         }
         try FileManager.default.removeItem(at: folder)
+        secrets.forget(username)
     }
 }
 
@@ -322,6 +340,8 @@ public final class Account {
     private var vaultKeys: [String: Data] = [:]
     let tooNew = TooNew()
     public var serverVersion: String? = nil
+    /// This unlock put the stored Secret Key under the device key too (5.1.7): the app says so once.
+    public internal(set) var secretKeyUpgraded = false
     private let folder: URL
     private let personalKey: Data
 

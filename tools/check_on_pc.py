@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, sys.argv[1])
 import account_crypto as ac                                    # noqa: E402
+import secret_store                                            # noqa: E402
 
 path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "build", "made-on-iphone.json")
@@ -33,6 +34,13 @@ checks = {
     "recovery copy opens": ac.recover_account(made["username"], made["phrase"], made["sealed_recovery"]) == keyset,
     "signature checks": ac.verify(ac.signing_key_of(keyset), b"hello", made["signature"]),
 }
+
+# The iPhone's "device" scheme (5.1.7) in account.json: not a wrong password, the PC asks for the Emergency Kit.
+try:
+    secret_store.unprotect(made["stored_secret_key"], made["username"], made["password"])
+    checks["a Secret Key locked to the iPhone does not open here"] = False
+except secret_store.Unavailable:
+    checks["a Secret Key locked to the iPhone does not open here"] = made["stored_secret_key"]["scheme"] == "device"
 
 # -- post-quantum (DESIGN-PQC.md §7): keys, signatures and hybrid wraps made on the iPhone's core
 from cryptography.hazmat.primitives.asymmetric import mldsa                  # noqa: E402

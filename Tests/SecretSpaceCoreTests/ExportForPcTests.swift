@@ -18,7 +18,11 @@ final class ExportForPcTests: XCTestCase {
         let id = ac.newVaultId(), key = ac.newVaultKey()
         let phrase = ac.newRecoveryPhrase()
         let data = try JSON.parse(#"{"accounts":[{"id":"x","site":"Bänk ✓","password":"p\"q\n","n":1.5}]}"#)
+        // How account.json keeps the Secret Key from 5.1.7 on: the PC must ask for the Emergency Kit.
+        let stored = try DeviceSecretStore(FakeDeviceKeys(), password: cheap)
+            .protect(secret, username: "alex", password: "pässwörd ﬁ")
         let out: JSON = .object([
+            ("stored_secret_key", stored),
             ("username", .string("alex")), ("password", .string("pässwörd ﬁ")),
             ("secret_key_text", .string(ac.formatSecretKey(secret))), ("sealed_keyset", .string(sealed)),
             ("login_key", .string(ac.b64(login))),

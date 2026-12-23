@@ -22,6 +22,21 @@ struct Ios26Notice: View {
     }
 }
 
+/// 5.1.7: the stored Secret Key was put under this iPhone's device key too. Said once on this phone.
+struct DeviceKeyNotice: View {
+    let model: AppModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.deviceKeyNoticeTitle, dismiss: nil) {
+            Text(AppModel.deviceKeyNoticeText).font(Typo.body).foregroundStyle(look.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        } buttons: {
+            MainButton("OK") { model.dismissDeviceKeyNotice() }
+        }
+    }
+}
+
 /// The main list (Android's VaultScreen): the account and what is done to
 /// all of it, the vault picked (or all of them), search, "+", the order, the entries.
 struct VaultScreen: View {
@@ -91,6 +106,8 @@ struct VaultScreen: View {
             .modifier(ExportFlow(model: model, vaultId: listing.current.id, vaultName: listing.current.name, active: $exporting))
             // Before iOS 26, once on this phone (owner decision I): vaults other than the personal one need iOS 26.
             .dialog(model.showsIos26Notice) { Ios26Notice(model: model) }
+            // Once on this phone, after the first unlock that locked a stored Secret Key to it.
+            .dialog(model.showsDeviceKeyNotice) { DeviceKeyNotice(model: model) }
         }
     }
 
