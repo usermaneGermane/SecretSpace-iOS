@@ -24,7 +24,7 @@ private final class NoLinks: LinkOpener {
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private lazy var model: AppModel = {
         Manrope.register()
-        return AppGroup.makeModel(links: NoLinks())
+        return AppGroup.makeModel(links: NoLinks(), inExtension: true)
     }()
     private var domain: String? = nil
 

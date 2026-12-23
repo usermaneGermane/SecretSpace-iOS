@@ -468,6 +468,7 @@ public final class AppModel {
     /// After an unlock: open the account, show it, and sync or check membership. On the worker thread.
     func opened(_ account: OpenAccount, _ password: String?) throws {
         if let password { biometrics.remember(account.account.username, password) }
+        if account.account.secretKeyUpgraded { ui { self.settings.setDeviceKeyNoticeDue() } }
         let bad = account.load()
         try account.autoPurge()
         try account.finishMoves()

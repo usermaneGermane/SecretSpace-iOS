@@ -47,14 +47,71 @@ public enum AppGroup {
     }
 
     /// The model with the iPhone's services. `links`: the browser (the app); the AutoFill extension has none.
-    public static func makeModel(links: LinkOpener) -> AppModel {
+    /// `inExtension`: the AutoFill extension opens accounts and never rewrites how the Secret Key is kept.
+    public static func makeModel(links: LinkOpener, inExtension: Bool = false) -> AppModel {
         let root = Self.root
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         AccountServer.appRoot = root
         let services = Services(worker: DispatchWorker(), clock: SystemClock(), settings: DefaultsStore(suite: suite),
                                 keyVault: SecureEnclaveKeyVault(), pasteboard: SystemPasteboard(), files: FoundationFiles(),
                                 camera: SystemCamera(), releases: GitHubReleases(), links: links)
-        return AppModel(root: root, services: services)
+        return AppModel(root: root, services: services,
+                        secrets: DeviceSecretStore(KeychainDeviceKeys(), upgrades: !inExtension))
+    }
+}
+
+/// Each account's device key (DeviceSecretStore): a generic password item of
+/// its own service, readable only while the phone is unlocked, this device
+/// only (not restored to another phone), never synced to iCloud.
+///
+/// With the App Group (the full build) the item is in the group's Keychain
+/// access group, which iOS gives to every app and extension that has the App
+/// Group entitlement, so the AutoFill extension reads it: it opens the same
+/// account.json. Without the App Group (the free build) there is no extension
+/// and the item is in the app's own access group.
+public final class KeychainDeviceKeys: DeviceKeys {
+    static let SERVICE = "io.github.usermanegermane.secretspace.device-key"
+    private let accessGroup: String? = AppGroup.available ? AppGroup.id : nil
+
+    public init() {}
+
+    private func query(_ username: String) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.SERVICE,
+            kSecAttrAccount as String: username,
+            kSecAttrSynchronizable as String: false,
+        ]
+        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        return query
+    }
+
+    private func failure(_ status: OSStatus) -> AppError {
+        AppError((SecCopyErrorMessageString(status, nil) as String?) ?? "Keychain error \(status)")
+    }
+
+    public func read(_ username: String) throws -> Data? {
+        var query = query(username)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }     // the only answer that means "no key"
+        guard status == errSecSuccess, let key = item as? Data else { throw failure(status) }
+        return key
+    }
+
+    /// SecItemAdd never replaces: an item already there is errSecDuplicateItem.
+    public func add(_ username: String, _ key: Data) throws {
+        var item = query(username)
+        item[kSecValueData as String] = key
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status != errSecSuccess { throw failure(status) }
+    }
+
+    public func delete(_ username: String) {
+        SecItemDelete(query(username) as CFDictionary)
     }
 }
 

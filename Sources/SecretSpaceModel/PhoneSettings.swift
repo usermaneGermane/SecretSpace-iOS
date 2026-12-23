@@ -20,6 +20,8 @@ public final class PhoneSettings {
     public private(set) var checkUpdates = false
     /// Before iOS 26: the "Some vaults need iOS 26" dialog was shown and dismissed (owner decision I: once).
     public private(set) var ios26NoticeSeen = false
+    /// The "Secret Key locked to this iPhone" dialog (5.1.7): "due" after the first upgrade, "seen" once dismissed.
+    public private(set) var deviceKeyNotice = ""
 
     @ObservationIgnored let store: KeyValueStore
 
@@ -35,6 +37,7 @@ public final class PhoneSettings {
         lockMinutes = store.int("lock_minutes").flatMap { Self.LOCK_CHOICES.contains($0) ? $0 : nil } ?? Self.DEFAULT_LOCK_MINUTES
         checkUpdates = store.bool("check_updates") ?? false
         ios26NoticeSeen = store.bool("ios26_notice_seen") ?? false
+        deviceKeyNotice = store.string("device_key_notice") ?? ""
     }
 
     public func setAppearance(_ value: String) {
@@ -60,6 +63,18 @@ public final class PhoneSettings {
     public func setIos26NoticeSeen() {
         ios26NoticeSeen = true
         store.set("ios26_notice_seen", true)
+    }
+
+    /// Due once on this phone: not again after it was dismissed.
+    public func setDeviceKeyNoticeDue() {
+        if deviceKeyNotice.isEmpty { setDeviceKeyNotice("due") }
+    }
+
+    public func setDeviceKeyNoticeSeen() { setDeviceKeyNotice("seen") }
+
+    private func setDeviceKeyNotice(_ value: String) {
+        deviceKeyNotice = value
+        store.set("device_key_notice", value)
     }
 
     /// Dark or not, for the chosen appearance and what the phone is set to.

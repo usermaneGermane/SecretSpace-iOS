@@ -57,6 +57,21 @@ extension AppModel {
         changed()
     }
 
+    // ------------------------------------------------------------------ the device key (5.1.7)
+    /// After an unlock put an account's Secret Key under this iPhone's device key too: a dialog says so, once per
+    /// phone, until dismissed. One dialog at a time: the iOS 26 one goes first.
+    public var showsDeviceKeyNotice: Bool { open != nil && settings.deviceKeyNotice == "due" && !showsIos26Notice }
+
+    public static let deviceKeyNoticeTitle = "Secret Key locked to this iPhone"
+    public static let deviceKeyNoticeText = "The Secret Key kept on this phone now also needs this iPhone, not only your " +
+        "master password. Keep your Emergency Kit: you need it on another phone, or if this one is reset."
+
+    /// "OK": remembered on this phone; the dialog does not come again.
+    public func dismissDeviceKeyNotice() {
+        settings.setDeviceKeyNoticeSeen()
+        changed()
+    }
+
     /// "Synced with your server" or "On this phone only".
     public var whereText: String { open?.account.server != nil ? "Synced with your server" : "On this phone only" }
 
