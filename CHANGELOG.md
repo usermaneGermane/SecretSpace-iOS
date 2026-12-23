@@ -1,0 +1,213 @@
+# Changelog
+
+Every released version of SecretSpace-iOS, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-iOS/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
+
+## [5.1.6](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.6) - 2026-12-18
+
+**SecretSpace for iPhone 5.1.6:** the 2FA secret is hidden in the edit screen.
+
+- **2FA secret:** the edit screen showed an entry's 2FA secret in clear text. It is now hidden like the password, with **Show** / **Hide**.
+- **A saved secret** is shown only after the master password, asked every time, as the entry's 2FA code. Face ID does not count. **Hide** never asks.
+- **A secret you are typing** (a new entry, an entry without one, the field emptied first, or one scanned from the site's QR code) is your own and shows at once.
+
+The same rule is in the PC apps since 5.3.0 and in the Android app 5.1.6. Nothing else changes: no change to the look, the vault format, the encryption or the sync protocol.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.x app.
+
+**Files**
+- `SecretSpace-5.1.6-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.1.6-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [5.1.5](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.5) - 2026-12-16
+
+**SecretSpace for iPhone 5.1.5:** the Address field takes ssh://, sftp:// and rdp://, and an IP address autofills only on itself.
+
+- **Address:** the entry field "Web address" is now **Address**. Besides web addresses it also takes the address of an SSH, SFTP or remote-desktop login, for example `ssh://192.168.222.133` or `rdp://10.0.0.5`, stored as you typed it. Such an address is shown with Copy and is never opened; only http:// and https:// addresses get an Open button. Other kinds of address are still refused, and a bare host or IP address still becomes https://.
+- **Autofill:** an entry with an ssh://, sftp:// or rdp:// address is never suggested. An IP address now matches only itself: an entry for `10.3` is no longer offered on `10.10.10.3`.
+- Imported ssh://, sftp:// and rdp:// addresses are kept.
+
+The same change is in the PC apps 5.2.1 and the Android app 5.1.5. Nothing else changes: no change to the vault format, the encryption or the sync protocol.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.0, 5.1 and 5.2 app.
+
+**Files**
+- `SecretSpace-5.1.5-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.1.5-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [5.1.4](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.4) - 2026-12-11
+
+**SecretSpace for iPhone 5.1.4:** faster sync.
+
+- **One login per sync.** Before, every vault logged in again, which cost a password check on the server and left a session open for each vault. If the session ends half-way through, the app logs in once more and carries on.
+- **Unchanged vaults are not downloaded.** A vault that nothing has changed since the last sync (on this iPhone or anywhere else) is skipped. Anything else downloads as before.
+- **Each member list is asked for once per sync.** The membership check after unlocking still asks the server every time.
+
+A sync with nothing new (4 vaults) now makes 7 requests instead of about 20. Nothing in the app looks or works differently.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.0 and 5.1 app.
+
+**Files**
+- `SecretSpace-5.1.4-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.1.4-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [5.1.3](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.3) - 2026-12-10
+
+**SecretSpace for iPhone 5.1.3:** Face ID opens your account right after the app starts.
+
+- With *Unlock with Face ID* on, the app no longer asks for the master password the first time after it starts (or after iOS closed it in the background). Face ID is asked for at once; cancel it to type the password instead.
+- How: the master password, sealed to the Face ID key in the phone's Secure Enclave, is kept in this app's Keychain on this iPhone only. It is never synced to iCloud or restored to another phone, and only Face ID (or the phone's passcode) opens it.
+- It is deleted when you turn Face ID off for the account, remove the account, or change your face/passcode enrolment. If the master password was changed on another device, the app asks for the new one once, then Face ID works again.
+- The AutoFill extension (paid Apple ID builds) still asks for the master password.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.0 and 5.1 app.
+
+**Files**
+- `SecretSpace-5.1.3-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.1.3-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [5.1.2](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.2) - 2026-12-10
+
+**SecretSpace for iPhone 5.1.2:** open the server's admin page from the phone.
+
+- **Open server admin page** in *Settings → Sync server*, like the PC apps: it opens `https://<your server>/admin` in the browser, on the port the server says (server 5.1.6; 443 with an older server). When the server's admin page is off it says so. It shows only for an account on a server that has the admin page (server 5.1 or newer).
+- The app now carries a build number (50102), and a key change without its post-quantum signatures is refused on the phone before anything is sent (the server refused it already).
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.0 and 5.1 app.
+
+**Files**
+- `SecretSpace-5.1.2-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.1.2-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [5.1.1](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.1) - 2026-12-10
+
+**SecretSpace for iPhone 5.1.1:** each vault's short id.
+
+- **Vault ID:** *Vaults* now shows each vault that is on your server with its short id, e.g. **Vault ID 4c7f7ed9**. Tap it (or hold it and choose *Copy Vault ID*) to copy the whole id. It is the id the server's admin page lists the vault by: a vault's name is encrypted, so the server never sees it, and server 5.1.5 lets the admin give each vault a label there. Vaults only on this phone show no id.
+- The version goes from 5.0.0 to 5.1.1, to match the other apps. There was no iPhone 5.1.0; nothing else changes.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.0 and 5.1 app.
+
+**Files**
+- `SecretSpace-5.1.1-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.1.1-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [5.0.0](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.0.0) - 2026-12-06
+
+SecretSpace for iPhone **5.0.0**, the first full release (tested on a real iPhone). The version jumps from 0.4 to 5.0 to match every other SecretSpace app.
+
+**SecretSpace 5.0 is post-quantum only**, and every SecretSpace app and server now has the same version number: the same 5.x works together.
+
+- **Always on:** no switch any more. Each account's post-quantum keys (ML-KEM-768, ML-DSA-65) are published at the first sync.
+- **Only post-quantum from now on:** vault keys are wrapped with X25519 + ML-KEM-768 and signed with Ed25519 + ML-DSA-65; every batch of change-log lines gets an ML-DSA-65 seal.
+- **Old vaults upgrade by themselves:** an owner's device gives every vault still protected the classic way a new key at sync, once every member is on 5.0.
+- **New fingerprint:** it now covers the post-quantum keys too, so the number you compare has changed. People you already checked stay checked; compare once more when you can.
+- **Sharing** needs the other account to be on 5.0 (it must have post-quantum keys).
+- **Activity** marks each line *post-quantum*, *not sealed yet* or *classic*.
+
+**Update everything together:** server 5.0.0 refuses apps older than 5.0 (they say so and change nothing), and 5.0 apps need server 5.0.0. Update the server first, then every device. Each device can go straight to 5.0 from the version it has now.
+
+**iOS 26 or newer is needed for post-quantum.** On iOS 17–25, 5.0 still installs: it says once (and in Settings) that vaults other than the personal one need iOS 26, and skips them at sync. Everything else works: the personal vault, entries, passwords and accounts on the phone only.
+
+**Files**
+- `SecretSpace-5.0.0-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.0.0-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [0.4.0](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v0.4.0) - 2026-12-06 (pre-release)
+
+A test version of SecretSpace for iPhone (0.x).
+
+**New in 0.4.0: post-quantum seals on the change log (step 2)**, the same as Windows 4.17.0, Linux 2.15.0 and Android 1.3.0.
+- Every change in a shared vault is written to its change log, each line signed by its author (Ed25519). 0.4 adds one **ML-DSA-65 seal** per author per sync, covering all of that author's new lines, so the log stays small.
+- Nothing to turn on: it follows *Settings → Post-quantum protection*. **Activity** marks a line *post-quantum* when a valid seal from its own author covers it; a seal that does not check out is noted and ignored, never marks a line bad.
+- **Needs iOS 26 or newer**; before it, nothing is sealed or marked.
+
+**Files**
+- `SecretSpace-0.4.0-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-0.4.0-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [0.3.0](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v0.3.0) - 2026-12-05 (pre-release)
+
+A test version of SecretSpace for iPhone (0.x).
+
+**New in 0.3.0: post-quantum signatures on vault keys (step 2)**, the same as Windows 4.16.0, Linux 2.14.0 and Android 1.2.0.
+- Each vault key that reaches a member carries the signature of the account that handed it out, so a dishonest server cannot slip in a key of its own. That was Ed25519 alone; 0.3 adds an **ML-DSA-65** signature next to it.
+- Nothing to turn on: it follows *Settings → Post-quantum protection*, with SecretSpace Server 2.7.0 (Linux) / 2.6.0 (Windows). Existing vaults get it at the next Sync, for every key copy you signed.
+- A key carrying a post-quantum signature is accepted only when it checks out. **Needs iOS 26 or newer**: an older iOS cannot check it and refuses such a key with a message saying so.
+
+**Files**
+- `SecretSpace-0.3.0-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-0.3.0-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [0.2.1](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v0.2.1) - 2026-12-05 (pre-release)
+
+A test version of SecretSpace for iPhone (0.x).
+
+**New in 0.2.1:** the server certificate is found again after the app is updated or reinstalled. Before, iOS moved the app's folder on an update and the certificate (and sign-up code) had to be entered again.
+
+**0.2.0: post-quantum protection (step 1)**, the same as Windows 4.15.0, Linux 2.13.0 and Android 1.1.0.
+- **Settings → Post-quantum → Post-quantum protection**, off by default. Turn it on once every device of the account has a version with it. It needs SecretSpace Server 2.6.0 (Linux) / 2.5.0 (Windows) and **iOS 26 or newer**; otherwise it says so and stays off.
+- Vault keys are wrapped with **X25519 + ML-KEM-768** together, secret as long as either holds. The post-quantum keys come from your keyset and are vouched for by your signing key and an **ML-DSA-65** signature, so your fingerprint does not change.
+- **Members** shows each member's copy as *post-quantum* or *classic*; owners get **Upgrade to post-quantum** (a new key, every copy post-quantum). Never done by itself.
+
+**Files**
+- `SecretSpace-0.2.1-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-0.2.1-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [0.2.0](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v0.2.0) - 2026-12-05 (pre-release)
+
+A test version of SecretSpace for iPhone (0.x).
+
+**New in 0.2.0: post-quantum protection (step 1)**, the same as Windows 4.15.0, Linux 2.13.0 and Android 1.1.0.
+- **Settings → Post-quantum → Post-quantum protection**, off by default. Turn it on once every device of the account has a version with it. It needs SecretSpace Server 2.6.0 (Linux) / 2.5.0 (Windows) and **iOS 26 or newer**; otherwise it says so and stays off.
+- Vault keys are wrapped with **X25519 + ML-KEM-768** together, secret as long as either holds. The post-quantum keys come from your keyset and are vouched for by your signing key and an **ML-DSA-65** signature, so your fingerprint does not change.
+- **Members** shows each member's copy as *post-quantum* or *classic*; owners get **Upgrade to post-quantum** (a new key, every copy post-quantum). Never done by itself.
+
+**Files**
+- `SecretSpace-0.2.0-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-0.2.0-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [0.1.2](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v0.1.2) - 2026-12-04 (pre-release)
+
+The first iPhone version of SecretSpace, a test version (0.x). It has every feature of the Android app: accounts on the phone or on your own server, vaults, sharing and members, activity, password change and recovery, import and export, 2FA codes with the QR scanner, the password generator and Face ID unlock.
+
+**New in 0.1.2:** dialogs, such as the master password prompt for a 2FA code, now cover the whole screen. Before, the buttons below them showed through.
+
+**Files**
+- `SecretSpace-0.1.2-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-0.1.2-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
+## [0.1.1](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v0.1.1) - 2026-12-03 (pre-release)
+
+The first iPhone version of SecretSpace, a test version (0.x). It has every feature of the Android app: accounts on the phone or on your own server, vaults, sharing and members, activity, password change and recovery, import and export, 2FA codes with the QR scanner, the password generator and Face ID unlock.
+
+**New in 0.1.1:** the app accepts your server's own self-signed certificate. iOS had refused it as "not standards compliant".
+
+**Files**
+- `SecretSpace-0.1.1-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-0.1.1-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
