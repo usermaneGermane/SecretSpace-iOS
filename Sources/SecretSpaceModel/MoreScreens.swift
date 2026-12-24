@@ -350,17 +350,26 @@ extension AppModel {
     // ------------------------------------------------------------------ AutoFill
     /// What AutoFill offers for a site or an app: the entries made for it
     /// first; with a query, every entry that matches. (vault name, entry).
-    public func autofillEntries(webDomain: String?, appId: String, query: String) -> [(String, Obj)] {
+    public func autofillEntries(webDomain: String?, webScheme: String?, appId: String, query: String) -> [(String, Obj)] {
         guard let open else { return [] }
         let all = open.vaults().flatMap { v in open.entries(v.id).map { (v.name, $0) } }
         let q = Self.trim(query).lowercased()
-        if q.isEmpty { return all.filter { Matching.matches($0.1, webDomain: webDomain, appId: appId) } }
+        if q.isEmpty { return all.filter { Matching.matches($0.1, webDomain: webDomain, webScheme: webScheme, appId: appId) } }
         return all.filter { (_, e) in ["site", "username", "url"].contains { Py.text(e, $0).lowercased().contains(q) } }
     }
 
     public static func autofillEmpty(query: String, webDomain: String?) -> String {
         trim(query).isEmpty ? "Nothing saved for this \(webDomain != nil ? "site" : "app") yet: search for the entry."
             : "No entry matches."
+    }
+
+    /// What the user should know about the page before a password goes there; nil: nothing (https, or no page).
+    public static func autofillPageNote(webDomain: String?, webScheme: String?) -> String? {
+        guard let webDomain, !webDomain.isEmpty, webScheme != "https" else { return nil }
+        guard let webScheme else {
+            return "iOS does not say if this page is encrypted. In a browser, look at the address bar before you fill."
+        }
+        return "This page is not encrypted (\(webScheme)). Logins saved for https are not offered here."
     }
 
     /// More than one vault: each AutoFill row names its vault.

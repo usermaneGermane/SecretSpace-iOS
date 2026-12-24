@@ -12,6 +12,10 @@ import Foundation
 /// address is ssh://, sftp://, rdp:// or any other scheme but http(s) is
 /// never offered, on any site or app, not even one on the same host or IP
 /// address.
+///
+/// The page's scheme counts as on the PC (schemeAllows): on an http:// page
+/// only an entry whose own address is http:// is offered. iOS does not always
+/// say the scheme; pageOf then says nil, never "https".
 public enum Matching {
     static let COMMON: Set<String> = ["com", "org", "net", "android", "app", "apps", "mobile", "client", "www", "io",
                                       "co", "de", "uk", "us", "eu", "google", "gms", "main", "release", "prod", "lite",
@@ -98,16 +102,51 @@ public enum Matching {
         return here == site || here.hasSuffix("." + site) && PublicSuffixes.labelsOf(here) < PublicSuffixes.count(site)
     }
 
+    /// The scheme an entry's web address asks for: https unless it says
+    /// http:// (a bare bank.example is https).
+    public static func schemeOf(_ url: String?) -> String {
+        Py.strip(url ?? "").lowercased().hasPrefix("http://") ? "http" : "https"
+    }
+
+    /// May an entry saved for `address` be filled on a page of this scheme?
+    /// On https any web entry; on http only one saved for http:// (also for
+    /// localhost, a router or an IP address: the PC makes no exception); on
+    /// any other scheme none. `scheme` nil: iOS named only a domain, as it does
+    /// for an app's own login form. The host alone then decides, as nothing
+    /// would be offered there otherwise, and the screen says it is not known.
+    public static func schemeAllows(_ address: String?, _ scheme: String?) -> Bool {
+        switch scheme?.lowercased() {
+        case nil, "https": return true
+        case "http": return schemeOf(address) == "http"
+        default: return false
+        }
+    }
+
+    /// The page a login form is on, from the identifiers iOS gives (web
+    /// addresses or bare domains, the most likely first): the first one's
+    /// host, and its scheme. A bare domain has none; another identifier of the
+    /// same host may say it. http or any other scheme counts before https.
+    public static func pageOf(_ identifiers: [String]) -> (domain: String?, scheme: String?) {
+        guard let first = identifiers.first, let domain = siteOf(first) else { return (nil, nil) }
+        let schemes = identifiers.filter { siteOf($0) == domain }.compactMap { address -> String? in
+            let text = Py.strip(address)
+            guard hasScheme(text), let r = text.range(of: "://") else { return nil }
+            return text[..<r.lowerBound].lowercased()
+        }
+        return (domain, schemes.first { $0 != "https" } ?? schemes.first)
+    }
+
     static func appWords(_ appId: String) -> [String] {
         appId.lowercased().split(whereSeparator: { $0 == "." || $0 == "_" || $0 == "-" }).map(String.init)
             .filter { $0.count >= 3 && !COMMON.contains($0) }
     }
 
-    /// `webDomain`: the site's host when the form is on a web page; else `appId` decides.
-    public static func matches(_ entry: Obj, webDomain: String?, appId: String) -> Bool {
-        if !isWebAddress(Py.text(entry, "url")) { return false }
+    /// `webDomain` and `webScheme`: the page the form is on, if it is on one; else `appId` decides.
+    public static func matches(_ entry: Obj, webDomain: String?, webScheme: String?, appId: String) -> Bool {
+        let url = Py.text(entry, "url")
+        if !isWebAddress(url) { return false }
         if let webDomain, !webDomain.isEmpty {
-            return sameSite(Py.text(entry, "url"), webDomain)
+            return schemeAllows(url, webScheme) && sameSite(url, webDomain)
         }
         let name = (Py.text(entry, "site") + " " + Py.text(entry, "url")).lowercased()
         return appWords(appId).contains { name.contains($0) }
