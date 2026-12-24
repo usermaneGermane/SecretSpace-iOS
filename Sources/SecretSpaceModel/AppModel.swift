@@ -114,6 +114,8 @@ public final class AppModel {
     public private(set) var recovered: Recovery.Pending? = nil
     /// A new phrase being shown, not saved yet.
     public private(set) var newPhrase: Recovery.NewPhrase? = nil
+    /// The open account's vaults and contacts on this phone are damaged (Account.namesDamaged): the dialog about it is up.
+    public internal(set) var namesNotice = false
     public private(set) var version = 0
     public private(set) var newerRelease: UpdateCheck.Release? = nil
     /// Settings → Sync server: the server's admin web page, as its /health last said (checkAdminPage).
@@ -128,13 +130,15 @@ public final class AppModel {
     /// Told of each question as it is asked (the screen shows `question` anyway; the tests answer here).
     @ObservationIgnored public var questionAsked: ((Question) -> Void)? = nil
 
-    public init(root: URL, services: Services, secrets: SecretStore = PasswordSecretStore(), cost: Argon2Cost = .standard) {
+    /// `inExtension`: the AutoFill extension opens accounts to read them, and leaves every change to the app.
+    public init(root: URL, services: Services, secrets: SecretStore = PasswordSecretStore(), cost: Argon2Cost = .standard,
+                inExtension: Bool = false) {
         self.root = root
         self.services = services
         self.cost = cost
         homeDir = root.appendingPathComponent("home")
         try? FileManager.default.createDirectory(at: homeDir, withIntermediateDirectories: true)
-        store = AccountStore(homeDir, secrets: secrets)
+        store = AccountStore(homeDir, secrets: secrets, readOnly: inExtension)
         let clock = services.clock
         lockout = Lockout(homeDir.appendingPathComponent("unlock_failures.json"), clock: { Int64(clock.now) })
         settings = PhoneSettings(services.settings)
@@ -470,17 +474,22 @@ public final class AppModel {
         if let password { biometrics.remember(account.account.username, password) }
         if account.account.secretKeyUpgraded { ui { self.settings.setDeviceKeyNoticeDue() } }
         let bad = account.load()
-        try account.autoPurge()
-        try account.finishMoves()
+        let damaged = account.account.namesDamaged, reading = store.readOnly
+        if !damaged && !reading {                      // (damaged: only Personal is known, so nothing is tidied up)
+            try account.autoPurge()
+            try account.finishMoves()
+        }
         ui {
             self.open = account
+            self.namesNotice = damaged
             self.vaultId = account.account.personalId
             self.screen = .vault
             if !bad.isEmpty { self.say("Could not read: " + bad.joined(separator: ", ")) }
             let newer = account.vaults().filter { !$0.newerAppText.isEmpty }
             if let first = newer.first { self.say("Read only here: “\(first.name)” — update to \(first.newerAppText)") }
         }
-        if AccountSync.syncOnUnlock(account.account) {
+        if damaged { return }                          // the dialog says it; nothing syncs until it is settled
+        if !reading && AccountSync.syncOnUnlock(account.account) {
             // As on the PC: by itself after the unlock; questions wait until Sync is pressed.
             ui { self.busy = "Syncing…" }
             do {
@@ -540,6 +549,7 @@ public final class AppModel {
         question?.answer(nil)
         question = nil
         newPhrase = nil
+        namesNotice = false
         let name = open?.account.username
         open = nil
         vaultId = nil

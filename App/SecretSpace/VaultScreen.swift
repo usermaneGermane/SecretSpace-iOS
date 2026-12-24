@@ -37,6 +37,22 @@ struct DeviceKeyNotice: View {
     }
 }
 
+/// 5.1.8: the vaults and contacts this phone kept do not open. Said at every unlock until the user decides.
+struct NamesNotice: View {
+    let model: AppModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.namesNoticeTitle, dismiss: nil) {
+            Text(model.namesNoticeText).font(Typo.body).foregroundStyle(look.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        } buttons: {
+            QuietButton("Not now") { model.namesNoticeLater() }
+            MainButton("Start again") { model.forgetNames() }
+        }
+    }
+}
+
 /// The main list (Android's VaultScreen): the account and what is done to
 /// all of it, the vault picked (or all of them), search, "+", the order, the entries.
 struct VaultScreen: View {
@@ -108,6 +124,7 @@ struct VaultScreen: View {
             .dialog(model.showsIos26Notice) { Ios26Notice(model: model) }
             // Once on this phone, after the first unlock that locked a stored Secret Key to it.
             .dialog(model.showsDeviceKeyNotice) { DeviceKeyNotice(model: model) }
+            .dialog(model.namesNotice) { NamesNotice(model: model) }
         }
     }
 

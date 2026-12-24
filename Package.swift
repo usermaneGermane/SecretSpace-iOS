@@ -102,7 +102,7 @@ let package = Package(
             name: "SecretSpaceCoreTests",
             // Crypto: the post-quantum tests check the design's steps with the primitives themselves.
             dependencies: ["SecretSpaceCore", .product(name: "Crypto", package: "swift-crypto")],
-            resources: [.copy("vectors.json"), .copy("merge-vectors.json")]
+            resources: [.copy("vectors.json"), .copy("merge-vectors.json"), .copy("autofill-matching.json")]
         ),
     ]
 )

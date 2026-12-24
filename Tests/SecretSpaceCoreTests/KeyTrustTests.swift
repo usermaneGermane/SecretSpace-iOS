@@ -19,7 +19,7 @@ final class KeyTrustTests: XCTestCase {
         let store = AccountStore(tempDir("phone"), secrets: cheap)
         let info: JSON = .object([("format", .int(2)), ("personal_vault", .string(String(repeating: "00", count: 16)))])
         try FileManager.default.createDirectory(at: try store.accountDir("alex"), withIntermediateDirectories: true)
-        try store.writeInfo("alex", info)
+        try store.writeInfo("alex", info, try SealedInfo.key(owner))
         return try Account(store, "alex", info, owner, Data(count: 16), nil)
     }
 

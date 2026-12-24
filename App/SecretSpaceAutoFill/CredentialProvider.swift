@@ -46,11 +46,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     /// The site the form is on: a domain, or the host of a URL.
     static func domainOf(_ identifiers: [ASCredentialServiceIdentifier]) -> String? {
-        guard let first = identifiers.first else { return nil }
-        switch first.type {
-        case .URL: return URL(string: first.identifier)?.host?.lowercased()
-        default: return first.identifier.lowercased()
-        }
+        identifiers.first.flatMap { Matching.siteOf($0.identifier) }
     }
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
@@ -65,7 +61,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterfaceToProvideCredential(for credentialIdentity: ASPasswordCredentialIdentity) {
-        domain = credentialIdentity.serviceIdentifier.identifier.lowercased()
+        domain = Self.domainOf([credentialIdentity.serviceIdentifier])
         show()
     }
 
@@ -132,6 +128,7 @@ private struct FillScreen: View {
                 }
             }
             Gap(Sp.l)
+            if model.namesNotice { ErrorText(AppModel.namesNoticeInAutofill); Gap(Sp.s) }
             if model.open == nil { unlock } else { list }
             if let message = model.message { Gap(Sp.s); ErrorText(message) }
             Spacer(minLength: 0)

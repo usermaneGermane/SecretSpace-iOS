@@ -90,23 +90,7 @@ public enum Weblink {
         return problem.isEmpty ? v : ""
     }
 
-    /// urlsplit(value).hostname, for an address with a scheme.
-    static func hostname(_ value: String) -> String? {
-        guard let colon = value.firstIndex(of: ":") else { return nil }
-        let rest = value[value.index(after: colon)...]
-        guard rest.hasPrefix("//") else { return nil }
-        let netloc = rest.dropFirst(2).prefix { $0 != "/" && $0 != "?" && $0 != "#" }
-        let host = netloc.split(separator: "@", omittingEmptySubsequences: false).last.map(String.init) ?? ""
-        let name: String
-        if host.hasPrefix("[") {
-            name = String(host.dropFirst().prefix { $0 != "]" })
-        } else {
-            name = String(host.prefix { $0 != ":" })
-        }
-        return name.isEmpty ? nil : name.lowercased()
-    }
-
-    /// urlsplit(...).hostname of what follows the scheme's colon, reading .port as well:
+    /// urlsplit(...).hostname (the case kept) of what follows the scheme's colon, reading .port as well:
     /// throws where Python raises ValueError; nil when there is no "//" (no host).
     static func hostAndPort(_ rest: Substring) throws -> String? {
         guard rest.hasPrefix("//") else { return nil }
@@ -140,7 +124,7 @@ public enum Weblink {
             while port.count > 1 && port.hasPrefix("0") { port = port.dropFirst() }
             guard port.count <= 5, let n = Int(port), n <= 65535 else { throw Unreadable() }
         }
-        return name.isEmpty ? nil : name.lowercased()
+        return name.isEmpty ? nil : name
     }
 }
 
@@ -176,6 +160,23 @@ public enum Ip {
             }
         }
         return halves.count == 2 ? count < 8 : count == 8
+    }
+
+    /// An IP address in its one spelling, to compare two of them (IPv6: all eight groups); nil for anything else.
+    public static func canonical(_ text: String) -> String? {
+        if isV4(text) { return text }
+        if !isV6(text) { return nil }
+        func groups(_ part: String) -> [Int] {
+            part.split(separator: ":").flatMap { g -> [Int] in
+                if !g.contains(".") { return [Int(g, radix: 16)!] }
+                let b = g.split(separator: ".").map { Int($0)! }
+                return [b[0] * 256 + b[1], b[2] * 256 + b[3]]
+            }
+        }
+        let halves = text.components(separatedBy: "::")
+        let head = groups(halves[0]), tail = halves.count == 2 ? groups(halves[1]) : []
+        return (head + Array(repeating: 0, count: 8 - head.count - tail.count) + tail)
+            .map { String($0, radix: 16) }.joined(separator: ":")
     }
 
     /// ipaddress.ip_address(host.strip("[]")) succeeds.

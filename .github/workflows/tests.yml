@@ -75,7 +75,7 @@ jobs:
           done
       - name: The iPhone code was really compiled (not empty modules)
         run: |
-          for f in SettingsScreens.o CredentialProvider.o PhoneServices.o; do
+          for f in SettingsScreens.o CredentialProvider.o PhoneServices.o PublicSuffixList.o; do
             found=$(find "$RUNNER_TEMP/dd" -path '*-iphoneos*' -name "$f" | head -1)
             test -n "$found" || { echo "::error::$f was not built for iOS"; exit 1; }
             echo "$f: $(stat -f %z "$found") bytes"

@@ -160,14 +160,15 @@ final class DeviceKeyTests: XCTestCase {
     func testAnUnlockUpgradesAnOldRecordOnce() throws {
         let keys = FakeDeviceKeys()
         let (old, new) = try account(keys)
-        let before = try old.readAnyInfo("dana")
+        let before = try old.unlock("dana", "pw").info
         XCTAssertEqual(scheme(before["secret_key"]), "password")
 
         let opened = try new.unlock("dana", "pw")
         XCTAssertTrue(opened.secretKeyUpgraded)
-        let after = try new.readAnyInfo("dana")
-        XCTAssertEqual(scheme(after["secret_key"]), "device")
-        XCTAssertEqual(after.without("secret_key").dumps(sortKeys: true), before.without("secret_key").dumps(sortKeys: true))
+        XCTAssertEqual(scheme(try new.readAnyInfo("dana")["secret_key"]), "device")
+        // nothing else that account.json says changed
+        func rest(_ info: JSON) -> String { info.without("secret_key").without("format").dumps(sortKeys: true) }
+        XCTAssertEqual(rest(try new.unlock("dana", "pw").info), rest(before))
         // The open account writes account.json later: the new record must be the one it carries.
         try opened.setInfo("sync_on_unlock", .bool(false))
         XCTAssertEqual(scheme(try stored(new)), "device")
@@ -233,20 +234,22 @@ final class DeviceKeyTests: XCTestCase {
         }
         let keys = Meddling()
         let (old, new) = try account(keys)
+        try old.writeStored("dana", try old.unlock("dana", "pw").info.with(("format", .int(2))))     // as 5.1.6 left it
         // another setting: kept, and the record upgraded
-        keys.meanwhile = { try old.writeInfo("dana", try old.readAnyInfo("dana").with(("other", .int(7)))) }
+        keys.meanwhile = { try old.writeStored("dana", try old.readAnyInfo("dana").with(("other", .int(7)))) }
         let opened = try new.unlock("dana", "pw")
         XCTAssertTrue(opened.secretKeyUpgraded)
-        XCTAssertEqual(try new.readAnyInfo("dana").int("other"), 7)
+        XCTAssertEqual(try new.readAnyInfo("dana").int("format"), 3)
+        XCTAssertEqual(try new.unlock("dana", "pw").info.int("other"), 7)
         XCTAssertEqual(opened.info.int("other"), 7)
         XCTAssertEqual(scheme(try stored(new)), "device")
 
         // another Secret Key record: that one stays
         let theirs = try cheap.protect(secret, username: "dana", password: "theirs")
-        try old.writeInfo("dana", try old.readAnyInfo("dana").with(
+        try old.writeStored("dana", try old.readAnyInfo("dana").with(
             ("secret_key", try cheap.protect(try ac.parseSecretKey(opened.secretKeyText), username: "dana", password: "pw"))))
         keys.keys.items = [:]
-        keys.meanwhile = { try old.writeInfo("dana", try old.readAnyInfo("dana").with(("secret_key", theirs))) }
+        keys.meanwhile = { try old.writeStored("dana", try old.readAnyInfo("dana").with(("secret_key", theirs))) }
         XCTAssertFalse(try new.unlock("dana", "pw").secretKeyUpgraded)
         XCTAssertEqual(try stored(new)?.dumps(sortKeys: true), theirs.dumps(sortKeys: true))
     }
