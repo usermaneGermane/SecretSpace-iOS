@@ -53,6 +53,65 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.8: sealed names, and a stricter AutoFill
+
+**Names in `account.json` are sealed.** The file held the names of your
+vaults, and the usernames and key fingerprints of the people you share with,
+in clear text. Now it is format 3: all of that is one AES-256-GCM blob
+(`sealed`: version, nonce, ciphertext, the same as in the PC apps from 5.3.7
+on) that opens only with a key made from the account's personal vault key (HKDF-SHA256, a label of its own), bound to
+the username. What stays in the clear is what the app needs before an unlock:
+
+| In the clear | Why |
+|---|---|
+| `format` | which kind of file it is |
+| `username` | whose account it is |
+| `secret_key` | the sealed Secret Key record: it opens the account |
+| `personal_vault` | the id (no name) of the vault the account key is for; a sign-in checks that it is the same account |
+| `server` | the server's address and certificate file: a recovery with the 12 words asks the server before anything is open |
+| `sealed_damaged` | only after *Start again* (below): the sealed part that did not open, kept unread |
+
+Everything else, also a field a later version adds, is sealed. How many
+vaults there are can still be counted from the files in `vaults/`, whose
+names are random ids.
+
+- **An account already on the phone** is changed at its next unlock: the
+  sealed file is opened again to check it, then replaces the old one in one
+  step. If anything fails the old file stays and the unlock goes on. It works
+  together with the Secret Key change of 5.1.7, in either order.
+- **Damage is reported.** If the blob does not open, or is gone, the app
+  opens the Personal vault, says *Vault list damaged* and syncs, shares and
+  changes nothing: known contacts are never quietly forgotten. **Start again**
+  makes a new list: vaults on the server come back, a vault on this phone
+  only is lost, and contacts must be compared again. The part that did not
+  open stays in the file, unread, in case it can still be read one day.
+- **5.1.7 and older** say *made by a newer SecretSpace; update this one* and
+  change nothing. So does a PC app up to 5.3.6 with an account folder copied
+  from the phone; from 5.3.7 on it opens it.
+- It does not protect against someone who can write the app's files and puts
+  back an older copy of the whole file, and copies and phone backups made before
+  the update still hold the names in the clear.
+
+**AutoFill knows which site is which.** An entry is offered when the page's host is
+the host of its Address, or a subdomain of it, and never the other way round:
+an entry for `login.example.com` is no longer offered on `example.com`. To
+have it there, set its Address to `https://example.com`. A `www.` in front of
+the saved host does not count. If the saved host is a *public suffix*, a name
+under which anyone can have a site (`github.io`, `co.uk`, `herokuapp.com`),
+only that exact host matches; so do IP addresses and single names like
+`localhost`. A public suffix between the two counts as well: an entry for
+`amazonaws.com` is not offered on `bucket.s3.amazonaws.com`. The suffixes are a snapshot of the
+[Public Suffix List](https://publicsuffix.org/) inside the app
+(`Sources/SecretSpaceCore/PublicSuffixList.swift`); nothing is
+fetched. `tools/make_public_suffix_list.py` makes it again from a newer list,
+and the cases both phone apps are held to are in `autofill-matching.json`.
+
+The AutoFill extension (full build) reads accounts and never writes
+`account.json`: it moves nothing over and no longer syncs, purges the archive
+or finishes moves after its unlock; the app does that. It still asks the
+server which shared vaults you are a member of, and one you were removed from
+is not shown there; the app deletes it at its next unlock.
+
 ## New in 5.1.7: the stored Secret Key is locked to this iPhone
 
 After the first sign-in the phone keeps your account's Secret Key, so that
@@ -437,8 +496,9 @@ names where Swift allows:
 |---|---|
 | `AccountCrypto`, `JSON`, `Bip39Words` | keys, keysets, vaults, names, the 12 words (`account_crypto`) |
 | `Py` | Python's dict and list, truthiness, `str()` and `json.dumps`, byte for byte: hashes and signatures are made of them |
-| `Disk`, `Times` | atomic files and backups, usernames, account.json as the PC writes it; dates as the PC shows them |
+| `Disk`, `Times` | atomic files and backups, usernames; dates as the PC shows them |
 | `SecretStore` | the Secret Key kept under the master password and this phone's device key (the "device" scheme, the iPhone's own), or under the password alone (`secret_store`, the "password" scheme) |
+| `SealedInfo` | the sealed names in account.json (5.1.8), the same as Android's |
 | `Accounts` | `AccountStore`, `Account`, `VaultFile`: the PC's folder layout, vaults, contacts, the server address (`accounts`) |
 | `Entries`, `Changelog`, `Merge` | entries and their history, moves, the signed change log, the three-way merge (`vault`, `moves`, `changelog`, `sync`) |
 | `AccountServer` | the server's API v2 over HTTPS, with the server's own certificate pinned (`sync_client`) |
@@ -446,7 +506,7 @@ names where Swift allows:
 | `OpenAccount` | an unlocked account as the app shows it: edits, archive, moves, vaults, members, activity, server log, import, auto-purge, Sync with its questions |
 | `NewAccount`, `Recovery` | a new account (phone only, or on a server) and its Emergency Kit; recovery with the 12 words, a new phrase; the delay after wrong passwords (`recovery`, `lockout`) |
 | `Importers` | CSV and JSON from other password managers, and the PC's CSV / JSON export, byte for byte (`importers`, `weblink`) |
-| `Totp`, `Passwords`, `Matching`, `UpdateCheck` | 2FA codes from a secret or a scanned `otpauth://` link; the generator and strength meter; AutoFill suggestions; "is there a newer version" (this repository's releases) |
+| `Totp`, `Passwords`, `Matching`, `UpdateCheck` | 2FA codes from a secret or a scanned `otpauth://` link; the generator and strength meter; AutoFill suggestions (with `PublicSuffixes`, `PublicSuffixList`); "is there a newer version" (this repository's releases) |
 
 ## The app layer
 
@@ -531,6 +591,7 @@ SecretSpace.app/
   SecretSpace                 the app (arm64, iOS 17.0 and later)
   Info.plist                  Face ID, camera and local network texts, ATS local networking
   AppIcon.png  Logo.png  Manrope-Regular.ttf  Manrope-Bold.ttf  Manrope-OFL.txt
+  PublicSuffixList-MPL.txt
   PlugIns/SecretSpaceAutoFill.appex/
     SecretSpaceAutoFill       the extension, with its CredentialProviderViewController
     Info.plist                NSExtension: credential provider, that principal class
@@ -562,6 +623,8 @@ What only an iPhone can show (`xtool dev` with the owner's Apple ID):
    build.
 6. The device key (5.1.7): unlock an account made with 5.1.6 (the notice comes
    once), lock and unlock again; with AutoFill, that the extension unlocks it too.
+7. The sealed names (5.1.8): unlock an account made with 5.1.7; vaults, people
+   and Sync as before; with AutoFill, a site and a subdomain of it.
 
 ## How it is kept in step with the PC
 
@@ -650,6 +713,10 @@ xtool dev build              # unsigned: xtool/SecretSpace.app, the AutoFill ext
 xtool dev                    # signed with your Apple ID and installed on the phone
 ```
 
+`python3 tools/check_app_bundle.py xtool/SecretSpace.app full` (or `free`, for
+the build below) checks that the Public Suffix List is in the app's and the
+extension's binary, whole, with its licence notice.
+
 xtool has no `-j`; on a small machine put a `swift` first on `PATH` that adds
 `-j 2` to `swift build`.
 
@@ -711,4 +778,8 @@ wsl -d SecretSpace-iOS --cd /mnt/e/CLAUDE/SecretSpace-iOS -- bash -lc \
 ## Licence
 
 GPL-3.0, as the rest of SecretSpace. `Sources/CArgon2` keeps its own
-licence (CC0 / Apache-2.0), which allows this.
+licence (CC0 / Apache-2.0), which allows this. The app contains the
+[Public Suffix List](https://publicsuffix.org/) (Mozilla Public License 2.0;
+the notice is in `Sources/SecretSpaceCore/PublicSuffixList.swift` and in the
+app, `PublicSuffixList-MPL.txt`) and the Manrope typeface (SIL Open Font
+License, `Manrope-OFL.txt`).

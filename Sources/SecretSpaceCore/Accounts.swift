@@ -24,8 +24,9 @@ public final class NeedsConversion: SecretSpaceError, @unchecked Sendable {
 ///     <home>/accounts/<username>/account.json, keyset.ssk, recovery.ssk,
 ///                               vaults/<id>.ssv (+ .bak, + .base)
 ///
-/// A folder made here opens on the PC (given the PC is told this `home`)
-/// and one made there opens here, Secret Key storage permitting.
+/// One made on a PC opens here, Secret Key storage permitting. One written
+/// here is format 3 since 5.1.8: the names of vaults and contacts in its
+/// account.json are sealed (SealedInfo), as the PC does from 5.3.7 on.
 public final class AccountStore {
     public static let ACCOUNTS_DIR = "accounts"
     public static let ACCOUNT_FILE = "account.json"
@@ -33,6 +34,7 @@ public final class AccountStore {
     public static let RECOVERY_FILE = "recovery.ssk"
     public static let VAULTS_DIR = "vaults"
     public static let VAULT_SUFFIX = ".ssv"
+    /// In the clear, as the PC and SecretSpace up to 5.1.7 write it: read, and sealed at the next unlock.
     public static let ACCOUNT_FORMAT = 2
     public static let OLD_ACCOUNT_FORMAT = 1
     public static let MODE_PERSONAL = "personal"
@@ -68,10 +70,18 @@ public final class AccountStore {
 
     public let home: URL
     public let secrets: SecretStore
+    /// The AutoFill extension: accounts are opened, and account.json is never written. What it learns
+    /// there (a vault this account was removed from) counts for that session only; the app settles it.
+    public let readOnly: Bool
+    /// One change of an account.json at a time: the window and work still running share the process.
+    private static let infoLock = NSRecursiveLock()
+    /// How account.json reaches the disk (the tests let it fail).
+    var writeFile: (URL, String) throws -> Void = { try Disk.writeText($0, $1) }
 
-    public init(_ home: URL, secrets: SecretStore = PasswordSecretStore()) {
+    public init(_ home: URL, secrets: SecretStore = PasswordSecretStore(), readOnly: Bool = false) {
         self.home = home
         self.secrets = secrets
+        self.readOnly = readOnly
     }
 
     public var accountsDir: URL { home.appendingPathComponent(Self.ACCOUNTS_DIR) }
@@ -97,21 +107,94 @@ public final class AccountStore {
         guard let info = try? JSON.parse(try file.readString()), case .object = info else {
             throw StateError("The account file of \u{201C}\(username)\u{201D} is damaged.")
         }
-        if ![Self.ACCOUNT_FORMAT, Self.OLD_ACCOUNT_FORMAT].contains(info.int("format") ?? -1) {
+        if ![SealedInfo.FORMAT, Self.ACCOUNT_FORMAT, Self.OLD_ACCOUNT_FORMAT].contains(info.int("format") ?? -1)
+            || SealedInfo.isNewer(info) {
             throw StateError("The account \u{201C}\(username)\u{201D} was made by a newer SecretSpace; update this one.")
         }
         return info
     }
 
-    func writeInfo(_ username: String, _ info: JSON) throws {
-        try Disk.writeText(try path(username, Self.ACCOUNT_FILE), Disk.prettyJson(info))
+    /// Before the first file of a change is written.
+    func requireWritable() throws {
+        if readOnly { throw StateError("AutoFill does not change accounts. Open SecretSpace for that.") }
+    }
+
+    /// `stored` as it is: already sealed, or a file whose names are left as they were.
+    func writeStored(_ username: String, _ stored: JSON) throws {
+        try requireWritable()
+        try writeFile(try path(username, Self.ACCOUNT_FILE), Disk.prettyJson(stored))
+    }
+
+    /// All of `info`, sealed under `key` (SealedInfo): how account.json is always written.
+    func writeInfo(_ username: String, _ info: JSON, _ key: Data) throws {
+        try writeStored(username, try SealedInfo.seal(info, key, username))
+    }
+
+    private static func locked<T>(_ work: () throws -> T) rethrows -> T {
+        infoLock.lock()
+        defer { infoLock.unlock() }
+        return try work()
+    }
+
+    /// An open account's settings, written with the Secret Key record that is
+    /// on disk NOW: an account opened before that record was renewed must not
+    /// put its old one back. Returns what was written.
+    func writeSettings(_ username: String, _ info: JSON, _ key: Data) throws -> JSON {
+        if readOnly { return info }
+        return try Self.locked {
+            var fresh = info
+            if let stored = (try? readAnyInfo(username))?["secret_key"] { fresh = info.with(("secret_key", stored)) }
+            try writeInfo(username, fresh, key)
+            return fresh
+        }
+    }
+
+    /// Only the Secret Key record, in account.json as it is now (names sealed
+    /// or not). Returns the whole file. With `replacing`: nil, and nothing
+    /// written, when the record there is another one by now.
+    @discardableResult
+    func writeSecretRecord(_ username: String, _ record: JSON, replacing old: JSON? = nil) throws -> JSON? {
+        try Self.locked {
+            let now = try readAnyInfo(username)
+            if let old, now["secret_key"]?.dumps() != old.dumps() { return nil }
+            let fresh = now.with(("secret_key", record))
+            try writeStored(username, fresh)
+            return fresh
+        }
+    }
+
+    /// After an unlock: a file from before 5.1.8 gets its names sealed. It is
+    /// read again here, so whatever was written meanwhile (the Secret Key's new
+    /// record, for one) is kept. The sealed file is opened to check it, then
+    /// replaces the old one in one step; if anything fails the old one stays,
+    /// the unlock goes on, and the next one tries again.
+    private func sealOldInfo(_ username: String, _ key: Data) {
+        if readOnly { return }
+        Self.locked {
+            guard let now = try? readAnyInfo(username), now.int("format") == Self.ACCOUNT_FORMAT,
+                  !SealedInfo.isSealed(now) else { return }
+            try? writeInfo(username, now, key)
+        }
+    }
+
+    /// An account whose keyset is open, with `stored`'s names read; if they
+    /// are damaged, it says so (Account.namesDamaged).
+    private func opened(_ username: String, _ stored: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data) throws -> Account {
+        do {
+            let info = try SealedInfo.open(stored, try SealedInfo.key(keyset), username)
+            return try Account(self, username, info, keyset, secret, loginKey)
+        } catch is NamesDamaged {
+            return try Account(self, username, SealedInfo.withoutSealed(stored), keyset, secret, loginKey, namesDamaged: true)
+        }
     }
 
     /// Open an account: SecretKeyNeeded when this device does not hold the
     /// Secret Key and none was given, CryptoError("Wrong master password or
     /// Secret Key.") for a wrong one. A Secret Key typed in is stored once it
     /// has opened the account. A stored one in an older form is put in the
-    /// newer one (the device key, 5.1.7) once it has opened the account.
+    /// newer one (the device key, 5.1.7) once it has opened the account, and
+    /// the names in an older account.json are sealed (5.1.8); neither ever
+    /// fails an unlock.
     public func unlock(_ username: String, _ password: String, secretKeyText: String? = nil) throws -> Account {
         var info = try readAnyInfo(username)
         if info.int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
@@ -130,26 +213,25 @@ public final class AccountStore {
         let opened = try AccountCrypto.unlockAccount(username: username, masterPassword: password, secretKey: secret,
                                                      sealedKeyset: sealed)
         if let typed {
-            info = info.with(("secret_key", try secrets.protect(typed, username: username, password: password)))
-            try writeInfo(username, info)
+            if !readOnly {
+                info = try writeSecretRecord(username, try secrets.protect(typed, username: username, password: password)) ?? info
+            }
         }
         let better = typed == nil ? upgradeSecret(username, info, secret, password) : nil
-        let account = try Account(self, username, better ?? info, opened.keyset, secret, opened.loginKey)
+        let account = try self.opened(username, better ?? info, opened.keyset, secret, opened.loginKey)
         account.secretKeyUpgraded = better != nil
+        if !SealedInfo.isSealed(better ?? info) { sealOldInfo(username, try SealedInfo.key(opened.keyset)) }
         return account
     }
 
     /// The account's info with its Secret Key in a better record, written; nil
     /// when nothing was changed (none to be had, or anything failed: the old
     /// record stays). Only that record changes, and only if account.json still
-    /// holds the one that was opened (the AutoFill extension is a process of its own).
+    /// holds the one that was opened.
     private func upgradeSecret(_ username: String, _ info: JSON, _ secret: Data, _ password: String) -> JSON? {
         guard let old = info["secret_key"],
-              let record = secrets.upgraded(old, secret: secret, username: username, password: password),
-              let now = try? readAnyInfo(username), now["secret_key"]?.dumps() == old.dumps() else { return nil }
-        let fresh = now.with(("secret_key", record))
-        do { try writeInfo(username, fresh) } catch { return nil }
-        return fresh
+              let record = secrets.upgraded(old, secret: secret, username: username, password: password) else { return nil }
+        return (try? writeSecretRecord(username, record, replacing: old)) ?? nil
     }
 
     /// The Secret Key this device keeps for an account, or SecretKeyNeeded --
@@ -168,11 +250,15 @@ public final class AccountStore {
     /// Write what a server holds for an account onto this device (`me` is
     /// the server's /v2/me, its keyset already opened by the caller). An
     /// account already here keeps its vault files; one with the same name and
-    /// another personal vault is someone else's and is left alone.
+    /// another personal vault is someone else's and is left alone. If its names
+    /// are damaged they stay so (Account.namesDamaged): signing in again is not
+    /// how the known contacts are forgotten.
     public func adoptFromServer(_ username: String, _ me: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data,
                                 _ password: String, _ server: JSON) throws -> Account {
+        try requireWritable()
         guard let vaultId = me.text("personal_vault") else { throw StateError("The server named no personal vault.") }
         let folder = try accountDir(username)
+        let key = try SealedInfo.key(keyset)
         var info: JSON
         if accountExists(username) {
             info = try readAnyInfo(username)
@@ -180,6 +266,16 @@ public final class AccountStore {
                 throw StateError("This device already has a different account called \u{201C}\(username)\u{201D}. Delete it first.")
             }
             if info.int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
+            do {
+                info = try SealedInfo.open(info, key, username)
+            } catch is NamesDamaged {
+                let stored = info.with(("server", server),
+                                       ("secret_key", try secrets.protect(secret, username: username, password: password)))
+                try Disk.writeText(folder.appendingPathComponent(Self.KEYSET_FILE), me.text("keyset") ?? "")
+                try Disk.writeText(folder.appendingPathComponent(Self.RECOVERY_FILE), me.text("recovery") ?? "")
+                try writeStored(username, stored)
+                return try opened(username, stored, keyset, secret, loginKey)
+            }
         } else if folder.exists {
             throw StateError("A folder for \u{201C}\(username)\u{201D} is already there (\(folder.path)) but holds no " +
                              "account. Move it away to use this name.")
@@ -200,7 +296,7 @@ public final class AccountStore {
             .without("convert")
         try Disk.writeText(folder.appendingPathComponent(Self.KEYSET_FILE), me.text("keyset") ?? "")
         try Disk.writeText(folder.appendingPathComponent(Self.RECOVERY_FILE), me.text("recovery") ?? "")
-        try writeInfo(username, info)                       // last: it makes it an account
+        try writeInfo(username, info, key)                  // last: it makes it an account
         return try Account(self, username, info, keyset, secret, loginKey)
     }
 
@@ -215,15 +311,17 @@ public final class AccountStore {
     /// password. The vault files are not touched (the PC's replace_keys).
     public func replaceKeys(_ username: String, _ sealedKeyset: String, _ sealedRecovery: String, _ secret: Data,
                             _ password: String) throws {
+        try requireWritable()
         let info = try readAnyInfo(username)
         if info.int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
         try Disk.writeText(try path(username, Self.KEYSET_FILE), sealedKeyset)
         try Disk.writeText(try path(username, Self.RECOVERY_FILE), sealedRecovery)
-        try writeInfo(username, info.with(("secret_key", try secrets.protect(secret, username: username, password: password))))
+        try writeSecretRecord(username, try secrets.protect(secret, username: username, password: password))
     }
 
     /// Remove the account's folder, then its device key. The caller has checked the password.
     public func deleteAccount(_ username: String) throws {
+        try requireWritable()
         let folder = try accountDir(username)
         if !folder.appendingPathComponent(Self.ACCOUNT_FILE).isFile {
             throw NotFoundError("There is no account \u{201C}\(username)\u{201D} on this device.")
@@ -332,7 +430,13 @@ public final class VaultFile {
 public final class Account {
     public let store: AccountStore
     public let username: String
+    /// Everything account.json says, in the clear. It is sealed whenever it is written (SealedInfo).
     public private(set) var info: JSON
+    /// What this phone kept about vaults and contacts does not open: the
+    /// account shows its Personal vault only, syncs and shares nothing and
+    /// writes nothing over it, until `forgetNames`.
+    public private(set) var namesDamaged: Bool
+    private let namesKey: Data
     public let keyset: Keyset
     private let secret: Data
     /// What logs this account in to its server; only ever in memory.
@@ -345,7 +449,10 @@ public final class Account {
     private let folder: URL
     private let personalKey: Data
 
-    init(_ store: AccountStore, _ username: String, _ info: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data?) throws {
+    init(_ store: AccountStore, _ username: String, _ info: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data?,
+         namesDamaged: Bool = false) throws {
+        self.namesDamaged = namesDamaged
+        namesKey = try SealedInfo.key(keyset)
         self.store = store
         self.username = username
         self.info = info
@@ -365,8 +472,25 @@ public final class Account {
     public var secretKeyText: String { AccountCrypto.formatSecretKey(secret) }
 
     private func writeInfo(_ fresh: JSON) throws {
-        try store.writeInfo(username, fresh)
-        info = fresh
+        try requireNames()
+        info = try store.writeSettings(username, fresh, namesKey)
+    }
+
+    /// NamesDamaged unless the vaults and contacts are known: before anything that trusts or changes them.
+    public func requireNames() throws {
+        if namesDamaged { throw NamesDamaged(username: username) }
+    }
+
+    /// The user's decision after NamesDamaged: start the lists again, as on a
+    /// new phone. A sync brings back the vaults that are on the server; a
+    /// vault on this phone only is lost, and every contact is new again (its
+    /// fingerprint not compared). The part that does not open is kept in the
+    /// file, unread: the keys of such a vault are in it.
+    public func forgetNames() throws {
+        if !namesDamaged || store.readOnly { return }
+        info = try store.writeSettings(username, info.with(("fingerprints_seen", .emptyObject), ("vaults", .emptyObject)),
+                                       namesKey)
+        namesDamaged = false
     }
 
     /// Settings that are this device's own (sync on unlock and the like).
@@ -543,6 +667,7 @@ public final class Account {
     /// A further vault, empty, made on this device; its key wrapped to this account.
     @discardableResult
     public func createVault(_ name: String) throws -> VaultFile {
+        try requireNames()
         let clean = try AccountStore.cleanVaultName(name)
         if nameTaken(clean) { throw ValueError("There is already a vault called \u{201C}\(clean)\u{201D}.") }
         let id = AccountCrypto.newVaultId()
@@ -619,7 +744,7 @@ public final class Account {
         let target = try vaultFile(vaultId)
         try writeVaults(extra().without(vaultId))
         vaultKeys[vaultId] = nil
-        target.removeFiles()
+        if !store.readOnly { target.removeFiles() }
     }
 
     // -- the personal vault --------------------------------------------------
@@ -659,12 +784,14 @@ public final class Account {
     /// `beforeWrite(sealedKeyset, loginKey)` runs first (AccountSync tells
     /// the server there): if it throws, nothing changes here either.
     public func changePassword(_ newPassword: String, beforeWrite: ((String, Data) throws -> Void)? = nil) throws {
+        try store.requireWritable()
         let (sealed, login) = try AccountCrypto.resealWithNewPassword(username: username, keyset: keyset,
                                                                       newPassword: newPassword, secretKey: secret)
         try beforeWrite?(sealed, login)
-        let fresh = info.with(("secret_key", try store.secrets.protect(secret, username: username, password: newPassword)))
+        let record = try store.secrets.protect(secret, username: username, password: newPassword)
         try Disk.writeText(try store.path(username, AccountStore.KEYSET_FILE), sealed)
-        try writeInfo(fresh)
+        try store.writeSecretRecord(username, record)    // only the record: the names stay as they are, damaged ones too
+        info = info.with(("secret_key", record))
         loginKey = login
     }
 
@@ -675,6 +802,7 @@ public final class Account {
     }
 
     public func setRecovery(_ sealedRecovery: String) throws {
+        try store.requireWritable()
         try Disk.writeText(try store.path(username, AccountStore.RECOVERY_FILE), sealedRecovery)
     }
 

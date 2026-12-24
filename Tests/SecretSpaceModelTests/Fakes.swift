@@ -159,14 +159,14 @@ final class Phone {
     let model: AppModel
 
     init(_ tag: String, root: URL? = nil, queued: Bool = false, settings: MemoryStore = MemoryStore(),
-         keys: FakeKeyVault = FakeKeyVault(), secrets: SecretStore = cheap) {
+         keys: FakeKeyVault = FakeKeyVault(), secrets: SecretStore = cheap, inExtension: Bool = false) {
         self.root = root ?? tempDir(tag)
         self.worker = TestWorker(queued: queued)
         self.settings = settings
         self.keys = keys
         let services = Services(worker: worker, clock: clock, settings: settings, keyVault: keys, pasteboard: pasteboard,
                                 files: FoundationFiles(), camera: camera, releases: releases, links: links)
-        model = AppModel(root: self.root, services: services, secrets: secrets, cost: cheapCost)
+        model = AppModel(root: self.root, services: services, secrets: secrets, cost: cheapCost, inExtension: inExtension)
     }
 
     /// The same phone's files, the app started again (memory gone).

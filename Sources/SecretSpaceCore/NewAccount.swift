@@ -153,7 +153,7 @@ public final class NewAccount {
             try Disk.writeText(folder.appendingPathComponent(AccountStore.RECOVERY_FILE), sealedRecovery)
             let account = try Account(store, username, info, keyset, secret, loginKey)
             try account.saveVault(Entries.emptyVault())
-            try store.writeInfo(username, info)
+            try store.writeInfo(username, info, try SealedInfo.key(keyset))
             return account
         } catch {
             try? FileManager.default.removeItem(at: folder)

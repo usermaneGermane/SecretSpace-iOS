@@ -22,3 +22,4 @@ resources:
   - App/Resources/Manrope-Regular.ttf
   - App/Resources/Manrope-Bold.ttf
   - App/Resources/Manrope-OFL.txt
+  - App/Resources/PublicSuffixList-MPL.txt

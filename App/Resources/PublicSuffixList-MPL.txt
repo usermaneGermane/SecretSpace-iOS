@@ -1,0 +1,15 @@
+SecretSpace contains the Public Suffix List, for AutoFill.
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+The Public Suffix List, https://publicsuffix.org/ (the original file:
+https://publicsuffix.org/list/public_suffix_list.dat).
+VERSION: 2026-12-22_15-21-24_UTC
+COMMIT: fe28800c4579a7f3e65de62170b99e847a0c4f8e
+Changed for SecretSpace by tools/make_public_suffix_list.py: the rules only
+(the ICANN and the PRIVATE section together), in punycode, sorted.
+
+That file, Sources/SecretSpaceCore/PublicSuffixList.swift, is available at
+https://github.com/usermaneGermane/SecretSpace-iOS under the same licence.

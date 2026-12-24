@@ -12,7 +12,8 @@ of what the iPhone core wrote.
 3. Writes build/lab/lab.json (address, certificate, alice's details,
    what each vault holds) and runs the command after "--" with
    SECRETSPACE_LAB pointing at it.
-4. Opens the phone's account folder with the PC's code: the same vaults,
+4. Opens the phone's account folder with the PC's code, account.json with
+   its sealed names (5.1.8, the PC's 5.3.7) as it is: the same vaults,
    nothing left to merge, and the vault the phone made reaches alice's PC.
 """
 
@@ -201,7 +202,7 @@ def to_4_14(keysets, vaults):
         if who not in keysets:
             continue
         device("pc-" + who)
-        info = accounts._read_info(who)
+        info = accounts._read_info(who, account.keyset)
         for field in ("pq_published", "pq_keys_seen", "pq_on"):
             info.pop(field, None)
         for vault_id, record in (info.get("vaults") or {}).items():
@@ -211,7 +212,7 @@ def to_4_14(keysets, vaults):
         for seen in (info.get("fingerprints_seen") or {}).values():
             seen.pop("mlkem_public", None)
             seen.pop("mldsa_public", None)
-        accounts._write_info(who, info)
+        accounts._write_info(who, info, account.keyset)
         PCS[who] = accounts.unlock(who, KITS[who][0])
     return classic
 
@@ -696,6 +697,11 @@ def check_phone(lab, alice):
     with open(lab["phone_made"], encoding="utf-8") as f:
         phone_made = json.load(f)
 
+    with open(os.path.join(lab["phone_home"], "accounts", "alice", "account.json"), encoding="utf-8") as f:
+        left = f.read()
+    checks["the phone's account.json is sealed"] = "sealed" in json.loads(left) and json.loads(left)["format"] == 3
+    checks["no vault or contact is named in the phone's account.json"] = not any(
+        json.dumps(name) in left for name in ["bob", phone_made["name"], *lab["vaults"]])
     os.environ["SECRETSPACE_DATA_DIR"] = os.path.join(lab["phone_home"], "data")
     on_phone = accounts.unlock("alice", PW)          # the Secret Key as the phone stored it
     names = {on_phone.vault_file(v).name: v for v in on_phone.vault_ids()}

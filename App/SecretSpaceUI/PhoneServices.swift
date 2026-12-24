@@ -47,7 +47,7 @@ public enum AppGroup {
     }
 
     /// The model with the iPhone's services. `links`: the browser (the app); the AutoFill extension has none.
-    /// `inExtension`: the AutoFill extension opens accounts and never rewrites how the Secret Key is kept.
+    /// `inExtension`: the AutoFill extension opens accounts and never writes account.json.
     public static func makeModel(links: LinkOpener, inExtension: Bool = false) -> AppModel {
         let root = Self.root
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -56,7 +56,7 @@ public enum AppGroup {
                                 keyVault: SecureEnclaveKeyVault(), pasteboard: SystemPasteboard(), files: FoundationFiles(),
                                 camera: SystemCamera(), releases: GitHubReleases(), links: links)
         return AppModel(root: root, services: services,
-                        secrets: DeviceSecretStore(KeychainDeviceKeys(), upgrades: !inExtension))
+                        secrets: DeviceSecretStore(KeychainDeviceKeys(), upgrades: !inExtension), inExtension: inExtension)
     }
 }
 

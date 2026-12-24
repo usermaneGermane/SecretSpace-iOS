@@ -76,12 +76,60 @@ final class MatchingTests: XCTestCase {
     private func entry(_ site: String, _ url: String = "") -> Obj { ["site": site, "url": url] }
 
     func testHostsAreReadAsTheBrowserShowsThem() {
-        XCTAssertEqual(Matching.hostOf("https://www.Bank.example/login?x=1"), "bank.example")
-        XCTAssertEqual(Matching.hostOf("bank.example/login"), "bank.example")
-        XCTAssertEqual(Matching.hostOf("https://10.10.10.3:59872"), "10.10.10.3")
-        XCTAssertNil(Matching.hostOf(""))
-        XCTAssertNil(Matching.hostOf("   "))
-        XCTAssertNil(Matching.hostOf(nil))
+        XCTAssertEqual(Matching.siteOf("https://www.Bank.example/login?x=1"), "www.bank.example")
+        XCTAssertEqual(Matching.siteOf("bank.example/login"), "bank.example")
+        XCTAssertEqual(Matching.siteOf("https://10.10.10.3:59872"), "10.10.10.3")
+        XCTAssertEqual(Matching.siteOf("[fe80::1]"), "fe80:0:0:0:0:0:0:1")
+        XCTAssertEqual(Matching.siteOf("https://[::ffff:10.0.0.1]/"), "0:0:0:0:0:ffff:a00:1")
+        XCTAssertEqual(Matching.siteOf("Bücher.example."), "xn--bcher-kva.example")
+        for none in ["", "   ", nil, "https://", "https://a..b", "https://.a", "https://a b", "https://a%2eb", "https://a:x/",
+                     "https://" + String(repeating: "a", count: 64) + ".example",
+                     "https://" + String(repeating: "ü", count: 64) + ".example",
+                     "https://" + String(repeating: "a.", count: 130) + "example"] as [String?] {
+            XCTAssertNil(Matching.siteOf(none), none ?? "nil")
+        }
+    }
+
+    /// The same table is in the Android app; the PC apps have one of the same shape.
+    func testTheTableOfSites() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "autofill-matching", withExtension: "json"))
+        let table = try XCTUnwrap(try JSON.parse(try Data(contentsOf: url)).arrayValue)
+        XCTAssertGreaterThan(table.count, 80)
+        for row in table {
+            let saved = try XCTUnwrap(row.text("saved")), page = try XCTUnwrap(row.text("page"))
+            XCTAssertEqual(Matching.matches(entry("x", saved), webDomain: page, appId: "com.apple.mobilesafari"),
+                           try XCTUnwrap(row["match"]) == .bool(true), "\(saved) on \(page)")
+        }
+    }
+
+    func testThePublicSuffixListIsReadWhole() {
+        let rules = PublicSuffixList.RULES.description.split(separator: "\n").map(String.init)
+        XCTAssertGreaterThan(rules.count, 10_000)
+        XCTAssertEqual(rules, rules.sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) })
+        for rule in rules {
+            XCTAssertTrue(PublicSuffixes.hasRule(rule), rule)
+            XCTAssertFalse(PublicSuffixes.hasRule(rule + "-"), rule)
+            XCTAssertFalse(PublicSuffixes.hasRule(rule.dropLast() + "~"), rule)
+        }
+        for none in ["", "/", "a", "zzzzzz"] { XCTAssertFalse(PublicSuffixes.hasRule(none), none) }
+        for yes in ["com", "localhost", "co.uk", "github.io", "x.ck", "x.kawasaki.jp", "a.compute.herokuapp.com"] {
+            XCTAssertTrue(PublicSuffixes.isSuffix(yes), yes)
+        }
+        for no in ["example.com", "x.github.io", "www.ck", "city.kawasaki.jp", "a.b.ck", "kawasaki.jp"] {
+            XCTAssertFalse(PublicSuffixes.isSuffix(no), no)
+        }
+    }
+
+    /// Both builds of the app carry the list's licence notice, and AutoFill asks the one rule.
+    func testTheListsNoticeIsInBothBuilds() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func text(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+        XCTAssertTrue(try text("App/Resources/PublicSuffixList-MPL.txt").contains(PublicSuffixList.VERSION))
+        XCTAssertTrue(try text("App/Resources/PublicSuffixList-MPL.txt").contains("https://mozilla.org/MPL/2.0/"))
+        for build in ["xtool.yml", "xtool-free.yml"] {
+            XCTAssertTrue(try text(build).contains("App/Resources/PublicSuffixList-MPL.txt"), build)
+        }
+        XCTAssertFalse(try text("App/SecretSpaceAutoFill/CredentialProvider.swift").contains(".host"))
     }
 
     func testASiteMatchesItsOwnEntriesOnly() {
@@ -89,7 +137,7 @@ final class MatchingTests: XCTestCase {
         XCTAssertTrue(Matching.matches(bank, webDomain: "bank.example", appId: "com.apple.mobilesafari"))
         XCTAssertTrue(Matching.matches(bank, webDomain: "www.bank.example", appId: "com.apple.mobilesafari"))
         XCTAssertTrue(Matching.matches(bank, webDomain: "login.bank.example", appId: "com.apple.mobilesafari"))
-        XCTAssertTrue(Matching.matches(entry("Bank", "https://login.bank.example"), webDomain: "bank.example", appId: ""))
+        XCTAssertFalse(Matching.matches(entry("Bank", "https://login.bank.example"), webDomain: "bank.example", appId: ""), "never upwards")
         XCTAssertFalse(Matching.matches(bank, webDomain: "bank.example.evil.test", appId: ""), "not a lookalike")
         XCTAssertFalse(Matching.matches(bank, webDomain: "notbank.example", appId: ""))
         XCTAssertFalse(Matching.matches(entry("bank.example"), webDomain: "bank.example", appId: ""),

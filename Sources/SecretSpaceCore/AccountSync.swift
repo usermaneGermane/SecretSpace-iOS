@@ -465,6 +465,7 @@ public enum AccountSync {
     /// when the session ends half-way (`AccountServer.relogin`), so one sync
     /// is one login however many vaults it covers.
     public static func loggedIn(_ account: Account, _ server: AccountServer? = nil) throws -> AccountServer {
+        try account.requireNames()                     // no known contacts to check anyone's keys against
         let session = try server ?? serverFor(account)
         if account.loginKey == nil { throw SyncError("Lock and unlock the account once, then sync.") }
         try session.checkApi()
@@ -515,6 +516,7 @@ public enum AccountSync {
     @discardableResult
     public static func connect(_ account: Account, _ url: String, _ caFile: String, _ signUpCode: String) throws -> String {
         guard let login = account.loginKey else { throw SyncError("Lock and unlock the account once, then connect.") }
+        try account.requireNames()
         let server = try AccountServer(Py.strip(url), caFile: caFile)
         try server.checkApi()
         var outcome = "joined"
@@ -1110,6 +1112,8 @@ public enum AccountSync {
             if stored.blob != nil { try file.saveBase(fetched, baseOrigin(server.url, stored.revision)) }
             data = fetched
         }
+        // Its vaults and contacts here are damaged: the user decides about that first (Account.forgetNames).
+        if account.namesDamaged { return SignedIn(account: account, personal: data, changes: VaultChanges()) }
         // The account's other vaults come with it, so a new phone opens with everything.
         let changes = try reconcileVaults(account, server)
         for vaultId in try syncableVaults(account, server) {

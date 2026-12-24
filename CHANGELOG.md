@@ -2,6 +2,29 @@
 
 Every released version of SecretSpace-iOS, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-iOS/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [5.1.8](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.8) - 2026-12-24
+
+**SecretSpace for iPhone 5.1.8:** the names of your vaults and contacts are sealed on the phone, and autofill is stricter about which site a login belongs to.
+
+- **Autofill, the new rule:** a login is offered on the site of its Address and on that site's subdomains, never the other way round. A `www.` in front of the Address does not count.
+- **Autofill, what changes for you:** a login saved for a subdomain (for example `login.example.com`) may no longer be offered on the parent site (`example.com`) or on its other subdomains. **To fix it,** open the entry, press Edit and set **Address** to the parent site, for example `https://example.com`: it is then offered there and on every subdomain. The search in the autofill window still finds every login.
+- **Shared hosting:** names under which anyone can have a site (`github.io`, `co.uk`, `herokuapp.com` and about 10,000 more, from the Public Suffix List) are never taken for one site. An entry for `github.io` itself is offered on exactly that address only.
+- **AutoFill only reads:** the AutoFill extension (full build) no longer syncs or tidies up accounts. The app does that.
+- **Names are sealed:** a settings file of the app (`account.json`) held the names of your vaults and the usernames and fingerprints of the people you share with in clear text. Someone with a copy of the app's files could read them, but no passwords. They are now encrypted and open only when the account is unlocked.
+- **By itself:** an account already on the phone is changed at its next unlock. If that fails, the old file stays and the unlock goes on.
+- **If that list is ever damaged or changed by someone,** the app now says so and does not sync until you decide. It never quietly starts again with "nobody known yet".
+- **Older versions cannot open the new file.** After this update, SecretSpace for iPhone 5.1.7 or older says the account was made by a newer version. A PC app older than 5.3.7 says the same about a copy of the phone's account folder. A phone backup or a copy made before this update still holds the names in clear text.
+
+No change to the vault format, the account on the server or the sync protocol.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.x app.
+
+**Files**
+- `SecretSpace-5.1.8-unsigned.ipa`: the full app, with the AutoFill extension. It needs a paid Apple Developer account to sign.
+- `SecretSpace-5.1.8-free-apple-id-unsigned.ipa`: the same app without AutoFill, which a free Apple ID can sign.
+
+Both files are unsigned. Sign and install them with your own Apple ID, for example with xtool (see the README). Apps signed with a free Apple ID stop opening after 7 days and need Developer Mode turned on in the iPhone's settings.
+
 ## [5.1.7](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.7) - 2026-12-23
 
 **SecretSpace for iPhone 5.1.7:** the Secret Key kept on the phone is now locked to this iPhone.

@@ -45,7 +45,7 @@ extension AppModel {
     /// Owner decision I (DESIGN-PQC.md §14): before iOS 26, once per phone, a
     /// dialog says that vaults other than the personal one need iOS 26 (Settings
     /// says it for good). Shown over an open account, until dismissed.
-    public var showsIos26Notice: Bool { open != nil && !AccountCrypto.pqAvailable && !settings.ios26NoticeSeen }
+    public var showsIos26Notice: Bool { open != nil && !namesNotice && !AccountCrypto.pqAvailable && !settings.ios26NoticeSeen }
 
     public static let ios26NoticeTitle = "Some vaults need iOS 26"
     public static let ios26NoticeText = AccountCrypto.PQ_VAULTS_NEED_IOS + " Settings → Post-quantum says this " +
@@ -60,7 +60,7 @@ extension AppModel {
     // ------------------------------------------------------------------ the device key (5.1.7)
     /// After an unlock put an account's Secret Key under this iPhone's device key too: a dialog says so, once per
     /// phone, until dismissed. One dialog at a time: the iOS 26 one goes first.
-    public var showsDeviceKeyNotice: Bool { open != nil && settings.deviceKeyNotice == "due" && !showsIos26Notice }
+    public var showsDeviceKeyNotice: Bool { open != nil && settings.deviceKeyNotice == "due" && !showsIos26Notice && !namesNotice }
 
     public static let deviceKeyNoticeTitle = "Secret Key locked to this iPhone"
     public static let deviceKeyNoticeText = "The Secret Key kept on this phone now also needs this iPhone, not only your " +
@@ -70,6 +70,45 @@ extension AppModel {
     public func dismissDeviceKeyNotice() {
         settings.setDeviceKeyNoticeSeen()
         changed()
+    }
+
+    // ------------------------------------------------------------------ damaged names (5.1.8)
+    public static let namesNoticeTitle = "Vault list damaged"
+
+    public var namesNoticeText: String {
+        "The list of your other vaults and of the people you know on this phone cannot be read. The file is damaged, or " +
+            "someone changed it. Your Personal vault is fine; nothing is synced for now.\n\nStart again makes a new list. " +
+            (open?.account.server != nil ? "The vaults on your server come back. " : "") +
+            "A vault that is on this phone only is lost, and you must compare the fingerprints of your contacts again."
+    }
+
+    /// The same in the AutoFill sheet, which changes nothing.
+    public static let namesNoticeInAutofill = "The list of your other vaults on this phone is damaged. Open SecretSpace " +
+        "to see to it."
+
+    /// "Not now": the account stays as it is, the Personal vault open; Sync and the next unlock say it again.
+    public func namesNoticeLater() {
+        namesNotice = false
+        changed()
+    }
+
+    /// "Start again": the damaged list goes; the server's vaults come back, and every contact is new.
+    public func forgetNames() {
+        guard let account = open else { return }
+        namesNotice = false
+        run("Starting again…") {
+            try account.account.forgetNames()
+            if account.account.server == nil {
+                self.ui { self.say("Done. This phone knows your Personal vault only.") }
+                return
+            }
+            do {
+                let text = try self.syncNow(account)
+                self.ui { self.say("Done. Compare your contacts' fingerprints again.\n" + text) }
+            } catch {
+                self.ui { self.say("Done. Sync did not run yet: \(errorText(error))") }
+            }
+        }
     }
 
     /// "Synced with your server" or "On this phone only".
