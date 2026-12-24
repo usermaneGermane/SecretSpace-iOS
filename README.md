@@ -53,6 +53,53 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.9: nothing saved for https on an http page
+
+**AutoFill looks at the page's scheme**, with the rule of the PC apps
+(`site_match.py`). An entry saved for an `https://` address was also offered
+on an `http://` page of the same site, where anyone on the network can read
+what is filled in, or change the page to collect it. Now:
+
+| The entry's Address | on an `https://` page | on an `http://` page |
+|---|---|---|
+| `https://bank.example` | offered | not offered |
+| `bank.example` (no scheme: counts as https) | offered | not offered |
+| `http://router.example` | offered | offered |
+| `ssh://`, `sftp://`, `rdp://` | never | never |
+
+- **No exceptions:** `localhost`, a router, a NAS or an IP address on your own
+  network follow the same rule. For a device that has only an `http://` page,
+  save its Address with `http://` in front (a bare address gets `https://`
+  when you save it).
+- **The port still does not count**, and which host belongs to which entry is
+  as in [5.1.8](#new-in-518-sealed-names-and-a-stricter-autofill).
+- **The window says it:** on such a page it shows *This page is not encrypted
+  (http). Logins saved for https are not offered here.* The search in it still
+  finds every entry: what you look for and tap yourself is filled.
+
+**What the phone cannot know.** iOS does not always say if a page is
+encrypted. SecretSpace then never takes it for https: the host alone decides,
+as before 5.1.9, and the window says *iOS does not say if this page is
+encrypted. In a browser, look at the address bar before you fill.* Offering
+nothing instead would stop AutoFill for all of those. iOS names what a login
+form is on in one of two ways:
+
+- **a web address**, as for a page in a browser: it has a scheme, and the rule
+  above applies;
+- **only a domain**, as for the login form of an app that is linked to a web
+  site: there is no scheme to look at. If iOS names the same host with its
+  address as well, that address counts, `http://` first.
+
+Also not known: whether an https page's certificate was accepted after a
+warning, and how an app sends the password on. iOS is given no list of
+your logins (no `ASCredentialIdentityStore` entries), so it offers none by
+itself: every suggestion goes through this rule. The free-Apple-ID build has
+no AutoFill, so nothing changes there.
+
+`autofill-matching.json` holds these cases for both phone apps, and
+`pc-site-match-cases.json` is the PC's own list of cases, which both are held
+to as well.
+
 ## New in 5.1.8: sealed names, and a stricter AutoFill
 
 **Names in `account.json` are sealed.** The file held the names of your
@@ -625,6 +672,9 @@ What only an iPhone can show (`xtool dev` with the owner's Apple ID):
    once), lock and unlock again; with AutoFill, that the extension unlocks it too.
 7. The sealed names (5.1.8): unlock an account made with 5.1.7; vaults, people
    and Sync as before; with AutoFill, a site and a subdomain of it.
+8. The page's scheme (5.1.9), with AutoFill: a login saved for https on the
+   https and on the http page of a site in Safari (the second offers nothing
+   and says why), and what the window says in an app's own login form.
 
 ## How it is kept in step with the PC
 

@@ -26,10 +26,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         Manrope.register()
         return AppGroup.makeModel(links: NoLinks(), inExtension: true)
     }()
-    private var domain: String? = nil
+    private var page: (domain: String?, scheme: String?) = (nil, nil)
 
     private func show() {
-        let root = FillRoot(model: model, domain: domain, pick: { [weak self] entry in self?.fill(entry) },
+        let root = FillRoot(model: model, domain: page.domain, scheme: page.scheme, pick: { [weak self] entry in self?.fill(entry) },
                             cancel: { [weak self] in self?.cancel() })
         let host = UIHostingController(rootView: root)
         for child in children {
@@ -44,13 +44,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         host.didMove(toParent: self)
     }
 
-    /// The site the form is on: a domain, or the host of a URL.
-    static func domainOf(_ identifiers: [ASCredentialServiceIdentifier]) -> String? {
-        identifiers.first.flatMap { Matching.siteOf($0.identifier) }
+    /// The page the form is on: a URL's host and scheme, or a domain, which has no scheme.
+    static func pageOf(_ identifiers: [ASCredentialServiceIdentifier]) -> (domain: String?, scheme: String?) {
+        Matching.pageOf(identifiers.map { $0.identifier })
     }
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-        domain = Self.domainOf(serviceIdentifiers)
+        page = Self.pageOf(serviceIdentifiers)
         show()
     }
 
@@ -61,7 +61,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterfaceToProvideCredential(for credentialIdentity: ASPasswordCredentialIdentity) {
-        domain = Self.domainOf([credentialIdentity.serviceIdentifier])
+        page = Self.pageOf([credentialIdentity.serviceIdentifier])
         show()
     }
 
@@ -95,14 +95,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 /// first, a search for the rest; the one picked goes back to iOS.
 private struct FillRoot: View {
     let model: AppModel
-    let domain: String?
+    let domain: String?, scheme: String?
     let pick: (Obj) -> Void
     let cancel: () -> Void
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorScheme) private var colours
 
     var body: some View {
-        let look = Look(dark: model.settings.isDark(system: scheme == .dark))
-        FillScreen(model: model, domain: domain, pick: pick, cancel: cancel)
+        let look = Look(dark: model.settings.isDark(system: colours == .dark))
+        FillScreen(model: model, domain: domain, scheme: scheme, pick: pick, cancel: cancel)
             .environment(\.look, look)
             .preferredColorScheme(model.settings.appearance == "system" ? nil : (look.dark ? .dark : .light))
     }
@@ -110,7 +110,7 @@ private struct FillRoot: View {
 
 private struct FillScreen: View {
     let model: AppModel
-    let domain: String?
+    let domain: String?, scheme: String?
     let pick: (Obj) -> Void
     let cancel: () -> Void
     @State private var password = ""
@@ -129,6 +129,10 @@ private struct FillScreen: View {
             }
             Gap(Sp.l)
             if model.namesNotice { ErrorText(AppModel.namesNoticeInAutofill); Gap(Sp.s) }
+            if let note = AppModel.autofillPageNote(webDomain: domain, webScheme: scheme) {
+                Text(note).font(Typo.small).foregroundStyle(scheme == nil ? look.muted : look.warn)
+                Gap(Sp.s)
+            }
             if model.open == nil { unlock } else { list }
             if let message = model.message { Gap(Sp.s); ErrorText(message) }
             Spacer(minLength: 0)
@@ -168,7 +172,7 @@ private struct FillScreen: View {
     }
 
     @ViewBuilder private var list: some View {
-        let shown = model.autofillEntries(webDomain: domain, appId: "", query: query)
+        let shown = model.autofillEntries(webDomain: domain, webScheme: scheme, appId: "", query: query)
         let several = model.autofillNamesVaults
         Field("Search all entries", text: $query, showLabel: false)
         if shown.isEmpty {

@@ -95,11 +95,61 @@ final class MatchingTests: XCTestCase {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "autofill-matching", withExtension: "json"))
         let table = try XCTUnwrap(try JSON.parse(try Data(contentsOf: url)).arrayValue)
         XCTAssertGreaterThan(table.count, 80)
+        var withScheme = 0
         for row in table {
             let saved = try XCTUnwrap(row.text("saved")), page = try XCTUnwrap(row.text("page"))
-            XCTAssertEqual(Matching.matches(entry("x", saved), webDomain: page, appId: "com.apple.mobilesafari"),
-                           try XCTUnwrap(row["match"]) == .bool(true), "\(saved) on \(page)")
+            let scheme = row["scheme"] == nil ? "https" : row.text("scheme")          // null: not known
+            if row["scheme"] != nil { withScheme += 1 }
+            XCTAssertEqual(Matching.matches(entry("x", saved), webDomain: page, webScheme: scheme, appId: "com.apple.mobilesafari"),
+                           try XCTUnwrap(row["match"]) == .bool(true), "\(saved) on \(scheme ?? "?")://\(page)")
         }
+        XCTAssertGreaterThan(withScheme, 30)
+    }
+
+    /// The PC's own cases, its file as it is (tests/fixtures/site_match_cases.json
+    /// of SecretSpace-Client-Windows): [saved address, page, offered, why]. The
+    /// page comes as iOS gives it, one identifier with its address.
+    func testThePcsOwnCases() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "pc-site-match-cases", withExtension: "json"))
+        let cases = try JSON.parse(try Data(contentsOf: url))
+        var http = 0
+        for group in ["matches", "pc_only", "subdomains", "suffixes", "idn", "odd_hosts"] {
+            for row in try XCTUnwrap(cases[group]?.arrayValue) {
+                let c = try XCTUnwrap(row.arrayValue)
+                let saved = try XCTUnwrap(c[0].stringValue), given = try XCTUnwrap(c[1].stringValue)
+                let address = group == "matches" ? "https://\(given)/" : given
+                let page = Matching.pageOf([address])
+                if page.scheme == "http" { http += 1 }
+                XCTAssertEqual(Matching.matches(entry("x", saved), webDomain: page.domain, webScheme: page.scheme, appId: ""),
+                               c[2] == .bool(true), "\(group): \(saved) on \(address): \(c[3])")
+            }
+        }
+        XCTAssertGreaterThanOrEqual(http, 10)
+    }
+
+    func testAnUnencryptedPageGetsOnlyEntriesSavedForHttp() {
+        func offered(_ url: String, _ domain: String, _ scheme: String?) -> Bool {
+            Matching.matches(entry("x", url), webDomain: domain, webScheme: scheme, appId: "")
+        }
+        XCTAssertFalse(offered("https://bank.example", "bank.example", "http"))
+        XCTAssertFalse(offered("bank.example", "bank.example", "http"), "no scheme counts as https")
+        XCTAssertTrue(offered("http://router.example", "router.example", "http"))
+        XCTAssertTrue(offered("http://router.example", "router.example", "https"))
+        XCTAssertTrue(offered("https://bank.example", "bank.example", nil), "only a domain: the host alone decides")
+    }
+
+    /// What iOS says about the page: a URL has a scheme, a bare domain has none, and none is never taken for https.
+    func testThePageFromTheIdentifiersOfIos() {
+        func page(_ ids: String...) -> [String?] { let p = Matching.pageOf(ids); return [p.domain, p.scheme] }
+        XCTAssertEqual(page("https://www.Bank.example/login"), ["www.bank.example", "https"])
+        XCTAssertEqual(page("HTTP://bank.example:8080/"), ["bank.example", "http"])
+        XCTAssertEqual(page("bank.example"), ["bank.example", nil])
+        XCTAssertEqual(page("bank.example:8080"), ["bank.example", nil])
+        XCTAssertEqual(page("bank.example", "http://bank.example/"), ["bank.example", "http"], "another one says it")
+        XCTAssertEqual(page("https://bank.example", "http://bank.example"), ["bank.example", "http"], "http counts first")
+        XCTAssertEqual(page("bank.example", "https://other.example"), ["bank.example", nil], "another host says nothing")
+        XCTAssertEqual(page(), [nil, nil])
+        XCTAssertEqual(page("https://"), [nil, nil])
     }
 
     func testThePublicSuffixListIsReadWhole() {
@@ -130,48 +180,53 @@ final class MatchingTests: XCTestCase {
             XCTAssertTrue(try text(build).contains("App/Resources/PublicSuffixList-MPL.txt"), build)
         }
         XCTAssertFalse(try text("App/SecretSpaceAutoFill/CredentialProvider.swift").contains(".host"))
+        // The page's scheme goes from iOS to the rule.
+        let sheet = try text("App/SecretSpaceAutoFill/CredentialProvider.swift")
+        XCTAssertTrue(sheet.contains("Matching.pageOf(identifiers.map { $0.identifier })"))
+        XCTAssertTrue(sheet.contains("domain: page.domain, scheme: page.scheme"))
+        XCTAssertTrue(sheet.contains("autofillEntries(webDomain: domain, webScheme: scheme,"))
     }
 
     func testASiteMatchesItsOwnEntriesOnly() {
         let bank = entry("Bank", "https://bank.example")
-        XCTAssertTrue(Matching.matches(bank, webDomain: "bank.example", appId: "com.apple.mobilesafari"))
-        XCTAssertTrue(Matching.matches(bank, webDomain: "www.bank.example", appId: "com.apple.mobilesafari"))
-        XCTAssertTrue(Matching.matches(bank, webDomain: "login.bank.example", appId: "com.apple.mobilesafari"))
-        XCTAssertFalse(Matching.matches(entry("Bank", "https://login.bank.example"), webDomain: "bank.example", appId: ""), "never upwards")
-        XCTAssertFalse(Matching.matches(bank, webDomain: "bank.example.evil.test", appId: ""), "not a lookalike")
-        XCTAssertFalse(Matching.matches(bank, webDomain: "notbank.example", appId: ""))
-        XCTAssertFalse(Matching.matches(entry("bank.example"), webDomain: "bank.example", appId: ""),
+        XCTAssertTrue(Matching.matches(bank, webDomain: "bank.example", webScheme: "https", appId: "com.apple.mobilesafari"))
+        XCTAssertTrue(Matching.matches(bank, webDomain: "www.bank.example", webScheme: "https", appId: "com.apple.mobilesafari"))
+        XCTAssertTrue(Matching.matches(bank, webDomain: "login.bank.example", webScheme: "https", appId: "com.apple.mobilesafari"))
+        XCTAssertFalse(Matching.matches(entry("Bank", "https://login.bank.example"), webDomain: "bank.example", webScheme: "https", appId: ""), "never upwards")
+        XCTAssertFalse(Matching.matches(bank, webDomain: "bank.example.evil.test", webScheme: "https", appId: ""), "not a lookalike")
+        XCTAssertFalse(Matching.matches(bank, webDomain: "notbank.example", webScheme: "https", appId: ""))
+        XCTAssertFalse(Matching.matches(entry("bank.example"), webDomain: "bank.example", webScheme: "https", appId: ""),
                        "a site needs the web address")
     }
 
     func testAnIpAddressMatchesOnlyItself() {
         let safari = "com.apple.mobilesafari"
-        XCTAssertTrue(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "10.10.10.3", appId: safari))
-        XCTAssertTrue(Matching.matches(entry("Server", "10.10.10.3:59872"), webDomain: "10.10.10.3", appId: safari))
-        XCTAssertFalse(Matching.matches(entry("Server", "https://10.3"), webDomain: "10.10.10.3", appId: safari),
+        XCTAssertTrue(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "10.10.10.3", webScheme: "https", appId: safari))
+        XCTAssertTrue(Matching.matches(entry("Server", "10.10.10.3:59872"), webDomain: "10.10.10.3", webScheme: "https", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Server", "https://10.3"), webDomain: "10.10.10.3", webScheme: "https", appId: safari),
                        "an IP address is not a subdomain")
-        XCTAssertFalse(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "110.10.10.3", appId: safari),
+        XCTAssertFalse(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "110.10.10.3", webScheme: "https", appId: safari),
                        "another IP address")
-        XCTAssertFalse(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "10.3", appId: safari))
-        XCTAssertTrue(Matching.matches(entry("Router", "https://[fe80::1]"), webDomain: "fe80::1", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Server", "https://10.10.10.3"), webDomain: "10.3", webScheme: "https", appId: safari))
+        XCTAssertTrue(Matching.matches(entry("Router", "https://[fe80::1]"), webDomain: "fe80::1", webScheme: "https", appId: safari))
     }
 
     func testAnSshSftpOrRdpEntryIsNeverOffered() {
         let safari = "com.apple.mobilesafari"
-        XCTAssertFalse(Matching.matches(entry("Server", "ssh://192.168.222.133"), webDomain: "192.168.222.133", appId: safari),
+        XCTAssertFalse(Matching.matches(entry("Server", "ssh://192.168.222.133"), webDomain: "192.168.222.133", webScheme: "https", appId: safari),
                        "an ssh address is not a web page, on the same IP neither")
-        XCTAssertFalse(Matching.matches(entry("Host", "ssh://user@host.example:2222"), webDomain: "host.example", appId: safari))
-        XCTAssertFalse(Matching.matches(entry("Server", "SSH://192.168.222.133"), webDomain: "192.168.222.133", appId: safari),
+        XCTAssertFalse(Matching.matches(entry("Host", "ssh://user@host.example:2222"), webDomain: "host.example", webScheme: "https", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Server", "SSH://192.168.222.133"), webDomain: "192.168.222.133", webScheme: "https", appId: safari),
                        "the scheme in capitals is still ssh")
-        XCTAssertFalse(Matching.matches(entry("Files", "sftp://files.example/home/me"), webDomain: "files.example", appId: safari))
-        XCTAssertFalse(Matching.matches(entry("Files", "sftp://files.example"), webDomain: "www.files.example", appId: safari))
-        XCTAssertFalse(Matching.matches(entry("Desktop", "rdp://10.0.0.5"), webDomain: "10.0.0.5", appId: safari))
-        XCTAssertFalse(Matching.matches(entry("Files", "ftp://files.example"), webDomain: "files.example", appId: safari),
+        XCTAssertFalse(Matching.matches(entry("Files", "sftp://files.example/home/me"), webDomain: "files.example", webScheme: "https", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Files", "sftp://files.example"), webDomain: "www.files.example", webScheme: "https", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Desktop", "rdp://10.0.0.5"), webDomain: "10.0.0.5", webScheme: "https", appId: safari))
+        XCTAssertFalse(Matching.matches(entry("Files", "ftp://files.example"), webDomain: "files.example", webScheme: "https", appId: safari),
                        "only http(s) or no scheme counts")
-        XCTAssertFalse(Matching.matches(entry("Termius", "ssh://termius.example"), webDomain: nil, appId: "com.termius.ios"),
+        XCTAssertFalse(Matching.matches(entry("Termius", "ssh://termius.example"), webDomain: nil, webScheme: nil, appId: "com.termius.ios"),
                        "nor for an app")
-        XCTAssertFalse(Matching.matches(entry("Netflix", "rdp://10.0.0.5"), webDomain: nil, appId: "com.netflix.Netflix"))
-        XCTAssertTrue(Matching.matches(entry("Server", "192.168.222.133"), webDomain: "192.168.222.133", appId: safari),
+        XCTAssertFalse(Matching.matches(entry("Netflix", "rdp://10.0.0.5"), webDomain: nil, webScheme: nil, appId: "com.netflix.Netflix"))
+        XCTAssertTrue(Matching.matches(entry("Server", "192.168.222.133"), webDomain: "192.168.222.133", webScheme: "https", appId: safari),
                       "a bare IP is a web address")
         XCTAssertTrue(Matching.isWebAddress("HTTP://bank.example"))
         XCTAssertTrue(Matching.isWebAddress(""))
@@ -179,13 +234,13 @@ final class MatchingTests: XCTestCase {
     }
 
     func testAnAppMatchesByTheWordsOfItsId() {
-        XCTAssertTrue(Matching.matches(entry("Netflix"), webDomain: nil, appId: "com.netflix.mediaclient"))
-        XCTAssertTrue(Matching.matches(entry("ProtonMail"), webDomain: nil, appId: "ch.protonmail.android"))
-        XCTAssertTrue(Matching.matches(entry("Netflix"), webDomain: nil, appId: "com.netflix.Netflix"))
-        XCTAssertFalse(Matching.matches(entry("Bank"), webDomain: nil, appId: "com.netflix.mediaclient"))
-        XCTAssertFalse(Matching.matches(entry("Android"), webDomain: nil, appId: "com.android.settings"),
+        XCTAssertTrue(Matching.matches(entry("Netflix"), webDomain: nil, webScheme: nil, appId: "com.netflix.mediaclient"))
+        XCTAssertTrue(Matching.matches(entry("ProtonMail"), webDomain: nil, webScheme: nil, appId: "ch.protonmail.android"))
+        XCTAssertTrue(Matching.matches(entry("Netflix"), webDomain: nil, webScheme: nil, appId: "com.netflix.Netflix"))
+        XCTAssertFalse(Matching.matches(entry("Bank"), webDomain: nil, webScheme: nil, appId: "com.netflix.mediaclient"))
+        XCTAssertFalse(Matching.matches(entry("Android"), webDomain: nil, webScheme: nil, appId: "com.android.settings"),
                        "common words do not count")
-        XCTAssertFalse(Matching.matches(entry("Apple"), webDomain: nil, appId: "com.apple.Preferences"))
+        XCTAssertFalse(Matching.matches(entry("Apple"), webDomain: nil, webScheme: nil, appId: "com.apple.Preferences"))
     }
 }
 
