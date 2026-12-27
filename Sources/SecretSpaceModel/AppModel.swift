@@ -161,8 +161,12 @@ public final class AppModel {
     func ui(_ job: () -> Void) { services.worker.ui(job) }
 
     /// Run `work` off the main thread with a line saying what is happening; errors become the message.
+    /// One thing at a time: with the account open, what is asked for meanwhile is refused in words.
     public func run(_ what: String, _ work: @escaping () throws -> Void) {
-        if busy != nil { return }
+        if let busy {
+            if open != nil { say(Self.stillRunning(busy)) }
+            return
+        }
         busy = what
         services.worker.background {
             var failure: String? = nil
@@ -174,6 +178,8 @@ public final class AppModel {
             }
         }
     }
+
+    static func stillRunning(_ busy: String) -> String { "“\(busy)” is still running. Try again when it is done." }
 
     static func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
     static func blank(_ s: String?) -> Bool { s.map { trim($0).isEmpty } ?? true }
@@ -495,6 +501,7 @@ public final class AppModel {
             do {
                 let report = try account.sync { _, _ in nil }
                 ui {
+                    if self.open !== account { return }    // locked meanwhile: the lock screen names no vault
                     let waiting = report.leftForLater
                     let listed = self.vaultListLines(report)
                     if !waiting.isEmpty {
@@ -592,7 +599,7 @@ public final class AppModel {
         if checking { return say("A sync is already running") }
         run("Syncing…") {
             let text = try self.syncNow(account)
-            self.ui { self.say(text) }
+            self.ui { if self.open === account { self.say(text) } }    // not over the lock screen
         }
     }
 
@@ -601,6 +608,8 @@ public final class AppModel {
         let report = try account.sync { name, result in
             let asked = Question(name, result)
             self.ui {
+                // Locked while the sync ran: left for the next Sync, nothing is shown over the lock screen.
+                if self.open !== account { return asked.answer(nil) }
                 self.question = asked
                 self.questionAsked?(asked)
             }

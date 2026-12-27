@@ -35,6 +35,7 @@ public final class MembersModel {
     public let vaultId: String
     public private(set) var members: [AccountSync.Member]? = nil
     public var ask: Ask? = nil
+    @ObservationIgnored private var asked = false
 
     public init(_ model: AppModel, vaultId: String) {
         self.model = model
@@ -65,6 +66,13 @@ public final class MembersModel {
         if let wrap = WRAP_LABELS[m.wrap] { parts.append(wrap) }
         if !m.me { parts.append(m.verified ? "fingerprint checked on this phone" : "fingerprint not checked on this phone") }
         return (parts.joined(separator: "  ·  "), !m.me && !m.verified)
+    }
+
+    /// The screen is shown, or what ran has ended: ask for the list, once, when nothing else runs.
+    public func loadWhenFree() {
+        if asked || model.busy != nil { return }
+        asked = true
+        reload()
     }
 
     public func reload() {

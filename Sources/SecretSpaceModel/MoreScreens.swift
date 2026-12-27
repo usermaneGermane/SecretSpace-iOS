@@ -114,6 +114,10 @@ extension AppModel {
     /// "Synced with your server" or "On this phone only".
     public var whereText: String { open?.account.server != nil ? "Synced with your server" : "On this phone only" }
 
+    /// The vault screen's line under the account's name: what runs, else `whereText`. In the line's own
+    /// place, so that nothing covers the buttons beside it while a sync runs.
+    public var accountLine: String { busy ?? whereText }
+
     public var serverNote: String {
         "Changes go both ways each time you sync." + (open?.account.serverVersion.map { "\nSecretSpace Server \($0)" } ?? "")
     }

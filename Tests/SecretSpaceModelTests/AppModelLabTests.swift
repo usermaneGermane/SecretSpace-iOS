@@ -165,6 +165,67 @@ final class AppModelLabTests: XCTestCase {
         XCTAssertNotEqual(m.message, "A sync is already running")
     }
 
+    /// SEC-62: a sync leaves the rest of the app usable, says so in the account's own line, and refuses in words.
+    func testTheAppIsUsableWhileASyncRuns() throws {
+        let phone = try nora("while-syncing", queued: true)
+        phone.worker.drain()
+        let m = phone.model
+        XCTAssertEqual(m.accountLine, "Synced with your server")
+        m.sync()
+        XCTAssertEqual(m.accountLine, "Syncing…")
+        XCTAssertEqual(m.whereText, "Synced with your server")
+        m.message = nil
+        m.screen = .settings
+        XCTAssertNil(m.message)
+        m.change { _ in XCTFail("nothing else runs beside a sync") }
+        XCTAssertEqual(m.message, "“Syncing…” is still running. Try again when it is done.")
+
+        // Members, opened meanwhile: its list comes after the sync, and is asked for once.
+        m.message = nil
+        let members = MembersModel(m, vaultId: m.open!.account.personalId)
+        members.loadWhenFree()
+        XCTAssertNil(m.message, "it waits, and says nothing")
+        XCTAssertTrue(phone.worker.step(), "the sync")
+        XCTAssertNil(m.busy)
+        members.loadWhenFree()
+        XCTAssertEqual(m.busy, "Asking the server…")
+        phone.worker.drain()
+        members.loadWhenFree()
+        XCTAssertNil(m.busy, "not a second time")
+        XCTAssertEqual(m.accountLine, "Synced with your server")
+    }
+
+    func testLockedWhileASyncRunsNothingShowsOverTheLockScreen() throws {
+        let phone = try nora("lock-syncing", queued: true)
+        phone.worker.drain()
+        let m = phone.model
+        m.sync()
+        phone.worker.drain()
+        let mail = m.entry("Mail")!
+        let form = EntryForm(m, vaultId: m.open!.account.personalId, entryId: mail["id"] as? String)
+        form.password = "locked-phone"
+        form.save(m)
+        phone.worker.drain()
+        Lab.pc("edit", Obj([("who", "nora"), ("site", "Mail"), ("fields", Obj([("password", "locked-pc")]))]))
+        var questions = 0
+        m.questionAsked = { q in questions += 1; q.answer(nil) }
+        m.sync()
+        m.lock()
+        m.message = nil
+        phone.worker.drain()
+        XCTAssertEqual(questions, 0, "no question over the lock screen")
+        XCTAssertNil(m.question)
+        XCTAssertNil(m.message)
+        XCTAssertNil(m.busy)
+        XCTAssertEqual(m.screen, .unlock(username: "nora"))
+        // the question was only put off: the next Sync asks it
+        m.unlock(username: "nora", password: "nora's pass", kit: nil)
+        phone.worker.drain()
+        m.sync()
+        phone.worker.drain()
+        XCTAssertEqual(questions, 1)
+    }
+
     func testAMembershipCheckThatCannotReachTheServerSaysNothing() throws {
         let phone = try nora("unreachable")
         let m = phone.model

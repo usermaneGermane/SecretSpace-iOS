@@ -16,7 +16,11 @@ struct RootView: View {
             screen
                 // A fresh screen each time: what was typed on the last one is not kept.
                 .id(model.screen)
-            if let busy = model.busy { BusyLine(text: busy) }
+                // In a place of its own, below: over the top it covered the buttons there. The vault
+                // screen says it under the account's name.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let busy = model.busy, model.screen != .vault { BusyLine(text: busy) }
+                }
         }
         .dialogHost()
         .overlay(alignment: .bottom) { Toast(model: model) }
@@ -51,7 +55,7 @@ struct RootView: View {
     }
 }
 
-/// What is running, at the top: a spinner in the green and the words.
+/// What is running, at the bottom: a spinner in the green and the words.
 struct BusyLine: View {
     let text: String
     @Environment(\.look) private var look

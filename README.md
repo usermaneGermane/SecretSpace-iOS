@@ -53,6 +53,15 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.10: the top buttons stay free during a sync
+
+The *Syncing…* line no longer lies over the top of the screen. The vault
+screen says it under the account's name; the other screens show it at the
+bottom, in a place of its own. Meanwhile entries, Settings, Vaults and Lock
+work; Import and Export wait, Members and the Server log load when the sync
+is done. A sync that ends after the app was locked shows nothing over the
+lock screen.
+
 ## New in 5.1.9: nothing saved for https on an http page
 
 **AutoFill looks at the page's scheme**, with the rule of the PC apps
