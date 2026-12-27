@@ -2,6 +2,19 @@
 
 Every released version of SecretSpace-iOS, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-iOS/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [5.1.11](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.11) - 2026-12-27
+
+**SecretSpace for iPhone 5.1.11:** one vault with a problem no longer stops the sync of the others, and a sync goes on for a while when you leave the app.
+
+- **The problem:** when one vault could not be synced, for example because its key on the server is not the one this phone trusts, the whole sync ended there. The vaults after it were not synced.
+- **Now** the other vaults are synced, and a message says which vault was left out and why, also after *Sync when I unlock*. It stays until you close it, and *Try again* is right there. Nothing of that vault is sent, and it gets no new key in that sync. The line under your name keeps the time of the last complete sync.
+- **A server that cannot be reached** or a login it refuses still ends the sync, as before.
+- **Leaving the app during a sync:** iOS pauses an app a few seconds after you leave it, which could cut the sync off. The app now asks iOS for time to finish, usually about 30 seconds.
+
+No change to the vault format, the account on the server or the sync protocol.
+
+**Works with** SecretSpace server 5.0 and 5.1, and every 5.x app.
+
 ## [5.1.10](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.10) - 2026-12-27
 
 **SecretSpace for iPhone 5.1.10:** the buttons at the top stay free while the app syncs, and a clear message when your server cannot be reached.

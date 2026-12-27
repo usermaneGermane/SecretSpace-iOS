@@ -567,6 +567,9 @@ public enum AccountSync {
         public internal(set) var rekeyed: [String] = []
         public internal(set) var roles: [(String, String)] = []
         public internal(set) var serverTooOld = false
+        /// The vaults this step could not settle, and why (reconcileVaults with keepGoing). Nothing of them may be
+        /// sent or given a new key in the same sync: the key the server offers may be the reason.
+        public internal(set) var failed: [VaultFailure] = []
         /// Before iOS 26 (owner decision I): this account's vaults other than
         /// the personal one that the sync skipped -- by name, and how many new
         /// ones on the server it left (their names are sealed under keys this
@@ -580,6 +583,14 @@ public enum AccountSync {
         }
     }
 
+    /// One vault a sync left alone because of an error of its own.
+    public struct VaultFailure {
+        public let id: String
+        /// Empty for a new one whose key was refused: its name is sealed.
+        public let name: String
+        public let reason: String
+    }
+
     static func positive(_ n: Int?) -> Int? { n.flatMap { $0 > 0 ? $0 : nil } }
 
     /// Make the list of vaults the same on this device and on the server
@@ -588,8 +599,11 @@ public enum AccountSync {
     /// deleting someone's entries is their decision, not a sync's. Someone
     /// else's vault gone from the list (this account was removed, or the
     /// owner deleted it) is deleted here too.
+    /// `keepGoing` (a sync): an error of one vault goes to `failed` and the
+    /// other vaults go on; without it, it is thrown.
     @discardableResult
-    public static func reconcileVaults(_ account: Account, _ server: AccountServer) throws -> VaultChanges {
+    public static func reconcileVaults(_ account: Account, _ server: AccountServer,
+                                       keepGoing: Bool = false) throws -> VaultChanges {
         let changes = VaultChanges()
         let extraHere = account.vaultIds().filter { $0 != account.personalId }
         let me = try server.me()
@@ -622,7 +636,7 @@ public enum AccountSync {
             try account.setRecovery(sealed)
         }
 
-        for vaultId in extraHere {
+        func settle(_ vaultId: String) throws {
             var record = account.vaultRecord(vaultId)
             var file = try account.vaultFile(vaultId)
             guard let there = listed[vaultId] else {
@@ -632,18 +646,18 @@ public enum AccountSync {
                     // An owner's copy is kept below, so a server that lost a vault cannot take it from everyone.
                     try account.deleteVault(vaultId)
                     changes.removed.append(file.name)
-                    continue
+                    return
                 }
                 if record.flag("on_server") {
                     if !record.flag("gone_from_server") {
                         try account.markVault(vaultId, ("gone_from_server", .bool(true)))
                         changes.gone.append(file.name)
                     }
-                    continue
+                    return
                 }
                 if !pqHere {
                     changes.needIos26.append(file.name)
-                    continue
+                    return
                 }
                 record = try ownWrapForServer(account, vaultId, record)
                 let wrapped = record.text("wrapped_key")!
@@ -659,17 +673,17 @@ public enum AccountSync {
                     // 2026-11-29: it blocked every Sync with "already has another vault").
                     try account.deleteVault(vaultId)
                     changes.removed.append(file.name)
-                    continue
+                    return
                 }
                 try account.markVault(vaultId, ("on_server", .bool(true)), ("gone_from_server", .bool(false)),
                                       ("key_signer", .string(account.username)),
                                       ("wrap_kinds", .object([(account.username, .string(AccountCrypto.wrapKind(wrapped)))])))
                 changes.uploaded.append(file.name)
-                continue
+                return
             }
             if !pqHere {
                 changes.needIos26.append(file.name)
-                continue
+                return
             }
             if !record.flag("on_server") || record.flag("gone_from_server") {
                 try account.markVault(vaultId, ("on_server", .bool(true)), ("gone_from_server", .bool(false)))
@@ -725,10 +739,10 @@ public enum AccountSync {
             if record.flag("rename_pending") {
                 try server.renameVault(vaultId, try file.sealedName())
                 try account.markVault(vaultId, ("rename_pending", .bool(false)))
-                continue
+                return
             }
             // an unreadable name changes nothing
-            guard let name = try? AccountStore.cleanVaultName(try file.openName(there.text("name") ?? "")) else { continue }
+            guard let name = try? AccountStore.cleanVaultName(try file.openName(there.text("name") ?? "")) else { return }
             if name != file.name {
                 do {
                     try account.renameVault(vaultId, name, pending: false)
@@ -739,11 +753,11 @@ public enum AccountSync {
             }
         }
 
-        for vaultId in listedOrder where !extraHere.contains(vaultId) {
+        func adopt(_ vaultId: String) throws {
             let there = listed[vaultId]!
             if !pqHere {
                 changes.needIos26New += 1
-                continue
+                return
             }
             let signer = try checkKey(account, server, there, "(new on the server)", ownPqKnown: ownPqKnown)
             let file: VaultFile
@@ -759,6 +773,16 @@ public enum AccountSync {
             try backfillKeySigPq(account, server, vaultId, there)
             changes.added.append(file.name)
         }
+        func each(_ ids: [String], _ name: (String) -> String, _ work: (String) throws -> Void) throws {
+            for id in ids {
+                let called = name(id)                   // before: the vault may be gone after
+                do { try work(id) } catch let e as SyncError where keepGoing && !e.endsSync {
+                    changes.failed.append(VaultFailure(id: id, name: called, reason: messageOf(e)))
+                }
+            }
+        }
+        try each(extraHere, { (try? account.vaultFile($0).name) ?? "?" }, settle)
+        try each(listedOrder.filter { !extraHere.contains($0) }, { _ in "" }, adopt)
         return changes
     }
 

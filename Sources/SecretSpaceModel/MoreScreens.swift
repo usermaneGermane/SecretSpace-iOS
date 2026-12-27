@@ -121,7 +121,7 @@ extension AppModel {
     /// A sync went through: the account's line says when. Not while something of it still waits.
     func synced(_ account: OpenAccount, _ report: OpenAccount.SyncReport? = nil) {
         offline = false
-        if let report, !report.leftForLater.isEmpty || !report.tooNew.isEmpty { return }
+        if let report, !report.leftForLater.isEmpty || !report.tooNew.isEmpty || !report.failed.isEmpty { return }
         settings.setLastSynced(account.account.username, UTC.stamp(services.clock.now))
     }
 
@@ -132,6 +132,15 @@ extension AppModel {
         "the phone is on that network, look in the iPhone's Settings \u{2192} Privacy & Security \u{2192} Local Network: " +
         "SecretSpace must be on."
     public func serverAwayRead() { serverAway = nil }
+
+    /// A sync left a vault out because of an error.
+    public static let syncTroubleTitle = "Not everything was synced"
+    public func syncTroubleRead() { syncTrouble = nil }
+    public func syncTroubleAgain() {
+        syncTrouble = nil
+        sync()
+    }
+
     public func serverAwayAgain() {
         serverAway = nil
         sync()

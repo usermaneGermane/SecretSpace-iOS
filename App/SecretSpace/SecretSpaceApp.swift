@@ -12,6 +12,50 @@ final class BrowserLinks: LinkOpener {
     }
 }
 
+/// Work that goes on for a while when the app leaves the screen (SEC-65): iOS pauses an app seconds after that, which
+/// cut a running sync off. Each job asks for the time iOS gives to finish (about 30 seconds). When it runs out the app
+/// is paused as before and the job goes on, or fails and is said, when the app is back. Not in the shared target: app
+/// extensions may not use UIApplication.shared.
+final class BackgroundTimeWorker: Worker {
+    private let inner = DispatchWorker()
+
+    /// Ends its task once, whichever comes first: the job's end or iOS's.
+    private final class Time: @unchecked Sendable {
+        private let lock = NSLock()
+        private var id = UIBackgroundTaskIdentifier.invalid
+        private var over = false
+
+        func begin() {
+            let got = UIApplication.shared.beginBackgroundTask(withName: "SecretSpace") { self.end() }
+            lock.lock()
+            let late = over
+            if !late { id = got }
+            lock.unlock()
+            if late && got != .invalid { UIApplication.shared.endBackgroundTask(got) }
+        }
+
+        func end() {
+            lock.lock()
+            let mine = id
+            id = .invalid
+            over = true
+            lock.unlock()
+            if mine != .invalid { UIApplication.shared.endBackgroundTask(mine) }
+        }
+    }
+
+    func background(_ job: @escaping () -> Void) {
+        let time = Time()
+        time.begin()
+        inner.background {
+            job()
+            time.end()
+        }
+    }
+
+    func ui(_ job: () -> Void) { inner.ui(job) }
+}
+
 /// SecretSpace for iPhone (Android's SecretSpaceApp and MainActivity): one
 /// model for the app's life, its screens in the desktop's look, light or
 /// dark as chosen, and the lock when it stays in the background.
@@ -22,7 +66,7 @@ struct SecretSpaceApp: App {
 
     init() {
         Manrope.register()
-        _model = State(initialValue: AppGroup.makeModel(links: BrowserLinks()))
+        _model = State(initialValue: AppGroup.makeModel(links: BrowserLinks(), worker: BackgroundTimeWorker()))
     }
 
     var body: some Scene {

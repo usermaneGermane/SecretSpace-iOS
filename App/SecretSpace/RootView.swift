@@ -26,6 +26,7 @@ struct RootView: View {
         .overlay(alignment: .bottom) { Toast(model: model) }
         .overlay { if let question = model.question { ConflictDialog(model: model, question: question) } }
         .overlay { if let detail = model.serverAway { ServerAwayDialog(model: model, detail: detail) } }
+        .overlay { if let trouble = model.syncTrouble { SyncTroubleDialog(model: model, trouble: trouble) } }
     }
 
     @ViewBuilder private var screen: some View {
@@ -115,6 +116,29 @@ struct ServerAwayDialog: View {
         } buttons: {
             QuietButton("Close") { model.serverAwayRead() }
             MainButton("Try again") { model.serverAwayAgain() }
+        }
+    }
+}
+
+/// A sync left a vault out: which and why, in red, and what the sync did with the others.
+struct SyncTroubleDialog: View {
+    let model: AppModel
+    let trouble: AppModel.SyncTrouble
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.syncTroubleTitle, dismiss: nil) {
+            VStack(alignment: .leading, spacing: Sp.m) {
+                ForEach(trouble.failed, id: \.self) { line in
+                    Text(line).font(Typo.body).foregroundStyle(look.danger).fixedSize(horizontal: false, vertical: true)
+                }
+                if !trouble.others.isEmpty {
+                    Muted("The rest of this sync:\n" + trouble.others.joined(separator: "\n"), Typo.body)
+                }
+            }
+        } buttons: {
+            QuietButton("Close") { model.syncTroubleRead() }
+            MainButton("Try again") { model.syncTroubleAgain() }
         }
     }
 }
