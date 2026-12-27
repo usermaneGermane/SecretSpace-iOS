@@ -111,8 +111,35 @@ extension AppModel {
         }
     }
 
-    /// "Synced with your server" or "On this phone only".
-    public var whereText: String { open?.account.server != nil ? "Synced with your server" : "On this phone only" }
+    /// "Synced 14:05", "Offline · synced 14:05" or "On this phone only".
+    public var whereText: String {
+        guard let account = open?.account, account.server != nil else { return "On this phone only" }
+        return Times.synced(settings.lastSynced(account.username), offline: offline,
+                            now: Date(timeIntervalSince1970: services.clock.now))
+    }
+
+    /// A sync went through: the account's line says when. Not while something of it still waits.
+    func synced(_ account: OpenAccount, _ report: OpenAccount.SyncReport? = nil) {
+        offline = false
+        if let report, !report.leftForLater.isEmpty || !report.tooNew.isEmpty { return }
+        settings.setLastSynced(account.account.username, UTC.stamp(services.clock.now))
+    }
+
+    /// Sync was pressed and the server does not answer.
+    public static let serverAwayTitle = "Your server can't be reached"
+    public static let serverAwayText = "Your vaults are on this phone and work as usual. Your changes go to the server " +
+        "the next time you sync.\n\nMost often the phone is not on the server's network or VPN, or the server is off. If " +
+        "the phone is on that network, look in the iPhone's Settings \u{2192} Privacy & Security \u{2192} Local Network: " +
+        "SecretSpace must be on."
+    public func serverAwayRead() { serverAway = nil }
+    public func serverAwayAgain() {
+        serverAway = nil
+        sync()
+    }
+
+    /// The vault screen's line under the account's name: what runs, else `whereText`. In the line's own
+    /// place, so that nothing covers the buttons beside it while a sync runs.
+    public var accountLine: String { busy ?? whereText }
 
     public var serverNote: String {
         "Changes go both ways each time you sync." + (open?.account.serverVersion.map { "\nSecretSpace Server \($0)" } ?? "")

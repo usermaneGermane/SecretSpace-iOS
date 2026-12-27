@@ -134,7 +134,10 @@ struct VaultScreen: View {
             Avatar(open.account.username, size: 40)
             VStack(alignment: .leading, spacing: 0) {
                 Text(open.account.username).font(Typo.bodyBold).foregroundStyle(look.text).lineLimit(1)
-                Text(model.whereText).font(Typo.caption).foregroundStyle(look.muted).lineLimit(1)
+                HStack(spacing: Sp.xs) {
+                    if model.busy != nil { ProgressView().controlSize(.mini).tint(look.green) }
+                    Text(model.accountLine).font(Typo.caption).foregroundStyle(look.muted).lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if open.account.server != nil {
@@ -144,6 +147,7 @@ struct VaultScreen: View {
             Menu {
                 ForEach(listing.menu(), id: \.1) { item, label in
                     Button(label) { pick(item, listing) }
+                        .disabled(model.busy != nil && (item == .importFile || item == .export))
                 }
             } label: {
                 Image(systemName: "ellipsis.circle").font(.system(size: 20, weight: .semibold)).foregroundStyle(look.text)

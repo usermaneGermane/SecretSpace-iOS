@@ -205,7 +205,7 @@ struct MembersScreen: View {
                 }
             }
             .dialog(members.ask != nil) { dialog }
-            .task { members.reload() }
+            .task(id: model.busy == nil) { members.loadWhenFree() }      // after a sync that still runs
         }
     }
 
@@ -396,6 +396,7 @@ struct ServerLogScreen: View {
     let model: AppModel
     let vaultId: String
     @State private var lines: [(String, String)]? = nil
+    @State private var asked = false
     @Environment(\.look) private var look
 
     var body: some View {
@@ -418,7 +419,11 @@ struct ServerLogScreen: View {
                 }
             }
         }
-        .task { model.loadServerLog(vaultId) { lines = $0 } }
+        .task(id: model.busy == nil) {      // after a sync that still runs
+            if asked || model.busy != nil { return }
+            asked = true
+            model.loadServerLog(vaultId) { lines = $0 }
+        }
     }
 }
 #endif

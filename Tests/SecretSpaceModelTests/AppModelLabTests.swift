@@ -16,12 +16,17 @@ final class AppModelLabTests: XCTestCase {
         return phone
     }
 
+    /// "Synced 09:00": the account's line after a sync at the test's clock.
+    private func justSynced(_ phone: Phone) -> String {
+        "Synced " + Times.short(UTC.stamp(phone.clock.now), now: Date(timeIntervalSince1970: phone.clock.now))
+    }
+
     // ------------------------------------------------------------------ getting in
     func testSigningInKeepsTheServersCertificateAndOpensTheAccount() throws {
         let phone = try nora("sign-in")
         let m = phone.model
         XCTAssertEqual(m.screen, .vault)
-        XCTAssertEqual(m.whereText, "Synced with your server")
+        XCTAssertEqual(m.whereText, justSynced(phone))
         XCTAssertEqual(Set(m.listed()).isSuperset(of: ["Bank", "Mail"]), true)
         let ca = m.open!.account.server!.text("ca_file")!
         XCTAssertTrue(ca.hasPrefix(phone.root.appendingPathComponent("servers").path), "a copy in the app's own files: \(ca)")
@@ -78,7 +83,7 @@ final class AppModelLabTests: XCTestCase {
         m.connect(url: Lab.url, certificate: Lab.certificate, code: Lab.s("sign_up_code"))
         XCTAssertTrue(m.message!.hasPrefix("Account created on the server. "), m.message!)
         XCTAssertEqual(m.screen, .vault)
-        XCTAssertEqual(m.whereText, "Synced with your server")
+        XCTAssertEqual(m.whereText, justSynced(phone))
         XCTAssertTrue(m.serverNote.hasPrefix("Changes go both ways each time you sync."))
 
         // Settings → Sync server → the server's admin page, as its /health says (5.1.2)
@@ -165,6 +170,67 @@ final class AppModelLabTests: XCTestCase {
         XCTAssertNotEqual(m.message, "A sync is already running")
     }
 
+    /// SEC-62: a sync leaves the rest of the app usable, says so in the account's own line, and refuses in words.
+    func testTheAppIsUsableWhileASyncRuns() throws {
+        let phone = try nora("while-syncing", queued: true)
+        phone.worker.drain()
+        let m = phone.model
+        XCTAssertEqual(m.accountLine, justSynced(phone))
+        m.sync()
+        XCTAssertEqual(m.accountLine, "Syncing…")
+        XCTAssertEqual(m.whereText, justSynced(phone))
+        m.message = nil
+        m.screen = .settings
+        XCTAssertNil(m.message)
+        m.change { _ in XCTFail("nothing else runs beside a sync") }
+        XCTAssertEqual(m.message, "“Syncing…” is still running. Try again when it is done.")
+
+        // Members, opened meanwhile: its list comes after the sync, and is asked for once.
+        m.message = nil
+        let members = MembersModel(m, vaultId: m.open!.account.personalId)
+        members.loadWhenFree()
+        XCTAssertNil(m.message, "it waits, and says nothing")
+        XCTAssertTrue(phone.worker.step(), "the sync")
+        XCTAssertNil(m.busy)
+        members.loadWhenFree()
+        XCTAssertEqual(m.busy, "Asking the server…")
+        phone.worker.drain()
+        members.loadWhenFree()
+        XCTAssertNil(m.busy, "not a second time")
+        XCTAssertEqual(m.accountLine, justSynced(phone))
+    }
+
+    func testLockedWhileASyncRunsNothingShowsOverTheLockScreen() throws {
+        let phone = try nora("lock-syncing", queued: true)
+        phone.worker.drain()
+        let m = phone.model
+        m.sync()
+        phone.worker.drain()
+        let mail = m.entry("Mail")!
+        let form = EntryForm(m, vaultId: m.open!.account.personalId, entryId: mail["id"] as? String)
+        form.password = "locked-phone"
+        form.save(m)
+        phone.worker.drain()
+        Lab.pc("edit", Obj([("who", "nora"), ("site", "Mail"), ("fields", Obj([("password", "locked-pc")]))]))
+        var questions = 0
+        m.questionAsked = { q in questions += 1; q.answer(nil) }
+        m.sync()
+        m.lock()
+        m.message = nil
+        phone.worker.drain()
+        XCTAssertEqual(questions, 0, "no question over the lock screen")
+        XCTAssertNil(m.question)
+        XCTAssertNil(m.message)
+        XCTAssertNil(m.busy)
+        XCTAssertEqual(m.screen, .unlock(username: "nora"))
+        // the question was only put off: the next Sync asks it
+        m.unlock(username: "nora", password: "nora's pass", kit: nil)
+        phone.worker.drain()
+        m.sync()
+        phone.worker.drain()
+        XCTAssertEqual(questions, 1)
+    }
+
     func testAMembershipCheckThatCannotReachTheServerSaysNothing() throws {
         let phone = try nora("unreachable")
         let m = phone.model
@@ -176,6 +242,33 @@ final class AppModelLabTests: XCTestCase {
         XCTAssertNotNil(m.open)
         XCTAssertNil(m.message)
         XCTAssertFalse(m.checking)
+        XCTAssertTrue(m.whereText.hasPrefix("Offline · synced "), m.whereText)
+        XCTAssertNil(m.serverAway)
+
+        // SEC-63: "Sync when I unlock" away from home says it in the line only ...
+        m.setSyncOnUnlock(true)
+        m.lock()
+        m.message = nil
+        m.unlock(username: "nora", password: "nora's pass", kit: nil)
+        XCTAssertNil(m.message)
+        XCTAssertNil(m.serverAway)
+        XCTAssertTrue(m.whereText.hasPrefix("Offline · synced "), m.whereText)
+        // ... a press of Sync gets the dialog, and no message
+        m.sync()
+        XCTAssertNil(m.message)
+        XCTAssertTrue(m.serverAway!.hasPrefix("https://127.0.0.1:9\n"), m.serverAway!)
+        // the server is back: Try again goes through
+        try m.open!.account.setInfo("server", .object([("url", .string(Lab.url)), ("ca_file", .string(Lab.s("ca_file")))]))
+        phone.clock.now += 3600
+        m.serverAwayAgain()
+        XCTAssertNil(m.serverAway)
+        XCTAssertEqual(m.message, "Up to date")
+        XCTAssertEqual(m.whereText, justSynced(phone))
+        m.sync()
+        m.lock()
+        XCTAssertFalse(m.offline)
+        XCTAssertTrue(m.unlockedAndRemoved("nora's pass"))
+        XCTAssertNil(phone.settings.string("synced:nora"), "nothing about a removed account stays")
     }
 
     func testWithSyncWhenIUnlockTheUnlockSyncsAndLeavesQuestionsForSync() throws {
@@ -263,6 +356,12 @@ final class AppModelLabTests: XCTestCase {
         m.sync()
         XCTAssertNil(m.open)
         XCTAssertNil(m.question)
+        XCTAssertNil(m.message, "the lock screen names no vault (SEC-62)")
+        m.unlock(username: "nora", password: "nora's pass", kit: nil)
+        var again = 0
+        m.questionAsked = { q in again += 1; q.answer(nil) }
+        m.sync()
+        XCTAssertEqual(again, 1, "it was left for this Sync")
         XCTAssertEqual(m.message, "Personal: left for the next Sync")
     }
 
@@ -377,5 +476,12 @@ final class AppModelLabTests: XCTestCase {
         third.model.signIn(url: Lab.url, certificate: Lab.certificate, username: "jill", password: "jill's third pass",
                            kit: newKit)
         XCTAssertNotNil(third.model.open, third.model.message ?? "")
+    }
+}
+
+private extension AppModel {
+    func unlockedAndRemoved(_ password: String) -> Bool {
+        unlock(username: "nora", password: password, kit: nil)
+        return removeAccount(password: password)
     }
 }

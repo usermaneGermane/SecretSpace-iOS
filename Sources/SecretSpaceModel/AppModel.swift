@@ -117,6 +117,10 @@ public final class AppModel {
     /// The open account's vaults and contacts on this phone are damaged (Account.namesDamaged): the dialog about it is up.
     public internal(set) var namesNotice = false
     public private(set) var version = 0
+    /// The server did not answer when it was last asked (the account's line says so).
+    public internal(set) var offline = false
+    /// The dialog after a press of Sync that found no server: its address and what the system said.
+    public internal(set) var serverAway: String? = nil
     public private(set) var newerRelease: UpdateCheck.Release? = nil
     /// Settings → Sync server: the server's admin web page, as its /health last said (checkAdminPage).
     public internal(set) var adminPage: AdminPage = .hidden
@@ -161,19 +165,30 @@ public final class AppModel {
     func ui(_ job: () -> Void) { services.worker.ui(job) }
 
     /// Run `work` off the main thread with a line saying what is happening; errors become the message.
+    /// One thing at a time: with the account open, what is asked for meanwhile is refused in words.
     public func run(_ what: String, _ work: @escaping () throws -> Void) {
-        if busy != nil { return }
+        if let busy {
+            if open != nil { say(Self.stillRunning(busy)) }
+            return
+        }
         busy = what
         services.worker.background {
             var failure: String? = nil
-            do { try work() } catch { failure = errorText(error) }
+            var away = false
+            do { try work() } catch {
+                failure = errorText(error)
+                away = error is ServerUnreachable
+            }
             self.ui {
                 if let failure { self.message = failure }
+                if away && self.open != nil { self.offline = true }
                 self.busy = nil
                 self.changed()
             }
         }
     }
+
+    static func stillRunning(_ busy: String) -> String { "“\(busy)” is still running. Try again when it is done." }
 
     static func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
     static func blank(_ s: String?) -> Bool { s.map { trim($0).isEmpty } ?? true }
@@ -186,7 +201,9 @@ public final class AppModel {
             do {
                 let signed = try AccountSync.signIn(self.store, Self.trim(url), ca, Self.trim(username), password,
                                                     Self.blank(kit) ? nil : kit)
-                try self.opened(OpenAccount(signed.account), password)
+                let account = try OpenAccount(signed.account)
+                self.ui { self.synced(account) }             // signing in brought everything
+                try self.opened(account, password)
             } catch let e as SecretKeyNeeded {
                 self.ui { onNeedsKit() }
                 throw e
@@ -247,7 +264,8 @@ public final class AppModel {
             let open = OpenAccount(account)
             try self.opened(open, nil)
             do {
-                try open.sync { _, _ in nil }
+                let report = try open.sync { _, _ in nil }
+                self.ui { self.synced(open, report) }
                 self.ui { self.say("Account “\(account.username)” created and on the server") }
             } catch {
                 self.ui { self.say("Account “\(account.username)” created. Sync did not run yet: \(errorText(error))") }
@@ -495,6 +513,8 @@ public final class AppModel {
             do {
                 let report = try account.sync { _, _ in nil }
                 ui {
+                    if self.open !== account { return }    // locked meanwhile: the lock screen names no vault
+                    self.synced(account, report)
                     let waiting = report.leftForLater
                     let listed = self.vaultListLines(report)
                     if !waiting.isEmpty {
@@ -504,6 +524,9 @@ public final class AppModel {
                         self.say(listed.joined(separator: "\n"))
                     }
                 }
+            } catch is ServerUnreachable {
+                // Nobody pressed Sync: the account's line says it, no message at every unlock away from home.
+                ui { if self.open === account { self.offline = true } }
             } catch {
                 ui { self.say("Sync did not run: \(errorText(error))") }
             }
@@ -530,6 +553,7 @@ public final class AppModel {
             do {
                 let removed = try account.checkMembership()
                 self.ui {
+                    if self.open === account { self.offline = false }
                     if self.open !== account || removed.isEmpty { return }       // locked meanwhile: nothing to show
                     // the vault on screen may be one that was just removed
                     if self.vaultId != Self.ALL && !account.account.vaultIds().contains(self.vaultId ?? "") {
@@ -538,8 +562,10 @@ public final class AppModel {
                     self.say("No longer shared with you, so removed from this device: " + removed.joined(separator: ", "))
                     self.changed()
                 }
+            } catch is ServerUnreachable {
+                self.ui { if self.open === account { self.offline = true } }     // the account's line says it
             } catch {
-                // unreachable, or the login refused: the vaults stay until the server answers
+                // the login refused: the vaults stay until the server answers
             }
             self.ui { self.checking = false }
         }
@@ -550,6 +576,8 @@ public final class AppModel {
         question = nil
         newPhrase = nil
         namesNotice = false
+        offline = false
+        serverAway = nil
         let name = open?.account.username
         open = nil
         vaultId = nil
@@ -591,8 +619,16 @@ public final class AppModel {
         if account.account.server == nil { return say("This account is not on a server.") }
         if checking { return say("A sync is already running") }
         run("Syncing…") {
-            let text = try self.syncNow(account)
-            self.ui { self.say(text) }
+            do {
+                let text = try self.syncNow(account)
+                self.ui { if self.open === account { self.say(text) } }    // not over the lock screen
+            } catch let e as ServerUnreachable {
+                self.ui {
+                    if self.open !== account { return }
+                    self.offline = true
+                    self.serverAway = "\(e.url)\n\(e.detail)"
+                }
+            }
         }
     }
 
@@ -601,6 +637,8 @@ public final class AppModel {
         let report = try account.sync { name, result in
             let asked = Question(name, result)
             self.ui {
+                // Locked while the sync ran: left for the next Sync, nothing is shown over the lock screen.
+                if self.open !== account { return asked.answer(nil) }
                 self.question = asked
                 self.questionAsked?(asked)
             }
@@ -609,7 +647,10 @@ public final class AppModel {
             return answer
         }
         var lines: [String] = []
-        ui { lines = self.vaultListLines(report) }
+        ui {
+            if self.open === account { self.synced(account, report) }
+            lines = self.vaultListLines(report)
+        }
         lines += report.changes + report.leftForLater.map { "\($0): left for the next Sync" } +
             report.tooNew.map { "\($0): changed by a newer SecretSpace, nothing changed" } +
             report.readOnly.map { "\($0): read only, nothing sent" }
@@ -728,6 +769,7 @@ public final class AppModel {
         let name = account.username
         biometrics.turnOff(name)
         lock()
+        settings.setLastSynced(name, nil)
         do { try store.deleteAccount(name) } catch { say(errorText(error)) }
         home()
         return true
