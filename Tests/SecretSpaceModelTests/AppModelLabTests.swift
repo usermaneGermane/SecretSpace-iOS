@@ -212,7 +212,7 @@ final class AppModelLabTests: XCTestCase {
         m.sync()
         XCTAssertTrue(m.syncTrouble?.failed.first?.hasPrefix("“Nora's odd one” was not synced: The server offers an older key") ?? false)
         XCTAssertEqual(m.syncTrouble?.failed.count, 1)
-        XCTAssertNotEqual(m.message, "Up to date")
+        XCTAssertNil(m.message, "nothing of the sync before beside the dialog")
         XCTAssertEqual(m.settings.lastSynced("nora"), before)
         XCTAssertFalse(m.offline)
         m.setSyncOnUnlock(true)

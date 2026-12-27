@@ -632,7 +632,7 @@ public final class AppModel {
             do {
                 let text = try self.syncNow(account)
                 // not over the lock screen, nor beside the dialog that says it all
-                self.ui { if self.open === account && self.syncTrouble == nil { self.say(text) } }
+                self.ui { if self.open === account { self.message = self.syncTrouble == nil ? text : nil } }
             } catch let e as ServerUnreachable {
                 self.ui {
                     if self.open !== account { return }
