@@ -47,12 +47,13 @@ public enum AppGroup {
     }
 
     /// The model with the iPhone's services. `links`: the browser (the app); the AutoFill extension has none.
-    /// `inExtension`: the AutoFill extension opens accounts and never writes account.json.
-    public static func makeModel(links: LinkOpener, inExtension: Bool = false) -> AppModel {
+    /// `inExtension`: the AutoFill extension opens accounts and never writes account.json. `worker`: the app's own
+    /// asks iOS for time to finish (BackgroundTimeWorker), which an extension cannot.
+    public static func makeModel(links: LinkOpener, worker: Worker = DispatchWorker(), inExtension: Bool = false) -> AppModel {
         let root = Self.root
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         AccountServer.appRoot = root
-        let services = Services(worker: DispatchWorker(), clock: SystemClock(), settings: DefaultsStore(suite: suite),
+        let services = Services(worker: worker, clock: SystemClock(), settings: DefaultsStore(suite: suite),
                                 keyVault: SecureEnclaveKeyVault(), pasteboard: SystemPasteboard(), files: FoundationFiles(),
                                 camera: SystemCamera(), releases: GitHubReleases(), links: links)
         return AppModel(root: root, services: services,

@@ -13,12 +13,16 @@ import CCurlShim
 #endif
 
 /// Anything that stopped a sync, phrased for the user.
-open class SyncError: SecretSpaceError, @unchecked Sendable {}
+open class SyncError: SecretSpaceError, @unchecked Sendable {
+    /// Whether it stops the whole sync (no server, no login), not only the vault it happened with.
+    open var endsSync: Bool { false }
+}
 public final class Conflict409: SyncError, @unchecked Sendable {}
 /// No answer: not on its network, switched off, or the connection broke off. `detail` is the system's own word for it.
 public final class ServerUnreachable: SyncError, @unchecked Sendable {
     public let url: String
     public let detail: String
+    public override var endsSync: Bool { true }
     public init(_ url: String, _ detail: String) {
         self.url = url
         self.detail = detail
@@ -26,7 +30,9 @@ public final class ServerUnreachable: SyncError, @unchecked Sendable {
                    "the server is on.")
     }
 }
-public final class LoginFailed: SyncError, @unchecked Sendable {}
+public final class LoginFailed: SyncError, @unchecked Sendable {
+    public override var endsSync: Bool { true }
+}
 public final class KeyNotTrusted: SyncError, @unchecked Sendable {}
 public final class KeyChanged: SyncError, @unchecked Sendable {}
 public final class NeedsNewerApp: SyncError, @unchecked Sendable {}

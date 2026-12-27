@@ -53,6 +53,14 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.1.11: one vault with a problem does not stop the others
+
+- **When one vault cannot be synced,** the others are, and the app says which one
+  was left out and why. Before, the sync ended at that vault. Nothing of the vault
+  with the problem is sent.
+- **Leaving the app during a sync:** the app asks iOS for time to finish, usually
+  about 30 seconds, so the sync is less often cut off.
+
 ## New in 5.1.10: the top buttons stay free during a sync
 
 The *Syncing…* line no longer lies over the top of the screen. The vault

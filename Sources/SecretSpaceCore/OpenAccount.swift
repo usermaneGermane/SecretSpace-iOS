@@ -517,6 +517,8 @@ public final class OpenAccount {
         public internal(set) var readOnly: [String] = []
         public internal(set) var tooNew: [String] = []
         public internal(set) var leftForLater: [String] = []
+        /// The vaults an error of their own kept from syncing; the others were synced.
+        public internal(set) var failed: [AccountSync.VaultFailure] = []
         public internal(set) var vaultList: AccountSync.VaultChanges? = nil
         /// The vaults that got a new, post-quantum key by themselves (owner decision U).
         public internal(set) var upgraded: [String] = []
@@ -527,6 +529,8 @@ public final class OpenAccount {
     /// When one has conflicts, `decide(vault name, result)` is asked for a
     /// choice per conflict id (Merge.KEEP_*), or nil to leave that vault for
     /// the next Sync. Runs off the main thread; `decide` may wait for the user.
+    /// A vault with an error of its own is left alone and named in `failed`,
+    /// and the others go on; no server or no login ends the sync.
     /// One login and one server object (one URLSession: its connection is
     /// kept for the next request) carry the whole sync; `server`, when given,
     /// is that object (a test's).
@@ -536,19 +540,27 @@ public final class OpenAccount {
         let report = SyncReport()
         let server = try AccountSync.loggedIn(account, given)
         defer { server.logout() }
-        report.vaultList = try AccountSync.reconcileVaults(account, server)
-        var queue = try AccountSync.syncableVaults(account, server)
+        let list = try AccountSync.reconcileVaults(account, server, keepGoing: true)
+        report.vaultList = list
+        report.failed = list.failed
+        func syncable() throws -> [String] {
+            // Not one that failed already: the key the server offers for it may be the reason.
+            try AccountSync.syncableVaults(account, server).filter { id in !report.failed.contains { $0.id == id } }
+        }
+        var queue = try syncable()
         load()
         var movesDone = false
         while true {
             if queue.isEmpty && !movesDone {
                 movesDone = true
-                let syncable = try AccountSync.syncableVaults(account, server)
-                queue += try finishMoves().filter { syncable.contains($0) }
+                let still = try syncable()
+                queue += try finishMoves().filter { still.contains($0) }
             }
             if queue.isEmpty { break }
             let id = queue.removeFirst()
-            try syncOne(server, id, decide, report, retry: true)
+            do { try syncOne(server, id, decide, report, retry: true) } catch let e as SyncError where !e.endsSync {
+                report.failed.append(.init(id: id, name: try account.vaultFile(id).name, reason: messageOf(e)))
+            }
         }
         try upgrade(server, report)
         return report
@@ -561,10 +573,11 @@ public final class OpenAccount {
     /// sync summary says which (the PC's account_sync_ui._upgrade_step).
     /// Never before iOS 26 (pqUpgradeDue).
     private func upgrade(_ server: AccountServer, _ report: SyncReport) throws {
+        let failed = Set(report.failed.map { $0.id })
         let waiting = account.vaultIds().filter {
             let record = account.vaultRecord($0)
             return $0 != account.personalId && data[$0] != nil && account.vaultRole($0) == AccountStore.ROLE_OWNER &&
-                record.flag("on_server") && !record.flag("gone_from_server")
+                record.flag("on_server") && !record.flag("gone_from_server") && !failed.contains($0)
         }
         if waiting.isEmpty || !account.pqReady { return }
         let done: [(String, Obj)]
@@ -584,7 +597,9 @@ public final class OpenAccount {
         let session = try VaultSync(account, server, id)
         let name = session.file.name
         do {
-            guard let local = data[id] else { return }
+            guard let local = data[id] else {
+                throw SyncError("The vault on this phone cannot be read. Nothing was changed.")
+            }
             let result = try session.prepare(local)
             if !session.hasWork() { return }
             var choices: [String: String]? = nil

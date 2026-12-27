@@ -121,6 +121,12 @@ public final class AppModel {
     public internal(set) var offline = false
     /// The dialog after a press of Sync that found no server: its address and what the system said.
     public internal(set) var serverAway: String? = nil
+    /// The dialog after a sync that left a vault out because of an error: which and why, and what else the sync did.
+    public internal(set) var syncTrouble: SyncTrouble? = nil
+    public struct SyncTrouble: Equatable {
+        public let failed: [String]
+        public let others: [String]
+    }
     public private(set) var newerRelease: UpdateCheck.Release? = nil
     /// Settings → Sync server: the server's admin web page, as its /health last said (checkAdminPage).
     public internal(set) var adminPage: AdminPage = .hidden
@@ -517,7 +523,10 @@ public final class AppModel {
                     self.synced(account, report)
                     let waiting = report.leftForLater
                     let listed = self.vaultListLines(report)
-                    if !waiting.isEmpty {
+                    if !report.failed.isEmpty {
+                        self.syncTrouble = SyncTrouble(failed: Self.failedLines(report),
+                                                       others: listed + Self.contentLines(report))
+                    } else if !waiting.isEmpty {
                         self.say("Synced. Changes on both sides wait in " + waiting.joined(separator: ", ") +
                                  ": press Sync to decide.")
                     } else if !listed.isEmpty {
@@ -578,6 +587,7 @@ public final class AppModel {
         namesNotice = false
         offline = false
         serverAway = nil
+        syncTrouble = nil
         let name = open?.account.username
         open = nil
         vaultId = nil
@@ -621,7 +631,8 @@ public final class AppModel {
         run("Syncing…") {
             do {
                 let text = try self.syncNow(account)
-                self.ui { if self.open === account { self.say(text) } }    // not over the lock screen
+                // not over the lock screen, nor beside the dialog that says it all
+                self.ui { if self.open === account && self.syncTrouble == nil { self.say(text) } }
             } catch let e as ServerUnreachable {
                 self.ui {
                     if self.open !== account { return }
@@ -649,11 +660,12 @@ public final class AppModel {
         var lines: [String] = []
         ui {
             if self.open === account { self.synced(account, report) }
-            lines = self.vaultListLines(report)
+            lines = self.vaultListLines(report) + Self.contentLines(report)
+            if self.open === account && !report.failed.isEmpty {
+                self.syncTrouble = SyncTrouble(failed: Self.failedLines(report), others: lines)
+            }
         }
-        lines += report.changes + report.leftForLater.map { "\($0): left for the next Sync" } +
-            report.tooNew.map { "\($0): changed by a newer SecretSpace, nothing changed" } +
-            report.readOnly.map { "\($0): read only, nothing sent" }
+        if !report.failed.isEmpty { return "Not everything was synced" }
         return lines.isEmpty ? "Up to date" : lines.joined(separator: "\n")
     }
 
@@ -671,6 +683,20 @@ public final class AppModel {
             (report.upgraded.isEmpty ? [] : ["New post-quantum key for: " + report.upgraded.joined(separator: ", ")]) +
             // Owner decision I: before iOS 26 the vaults other than the personal one are skipped, which is no error.
             (v.skippedBeforeIos26 ? [Self.ios26Skipped(v)] : [])
+    }
+
+    /// What the sync did with each vault's entries.
+    static func contentLines(_ report: OpenAccount.SyncReport) -> [String] {
+        report.changes + report.leftForLater.map { "\($0): left for the next Sync" } +
+            report.tooNew.map { "\($0): changed by a newer SecretSpace, nothing changed" } +
+            report.readOnly.map { "\($0): read only, nothing sent" }
+    }
+
+    /// Which vaults were not synced, and why. The others were.
+    static func failedLines(_ report: OpenAccount.SyncReport) -> [String] {
+        report.failed.map {
+            ($0.name.isEmpty ? "A new vault on the server" : "“\($0.name)”") + " was not synced: \($0.reason)"
+        }
     }
 
     /// The sync summary's line for the vaults skipped before iOS 26 (owner decision I).

@@ -390,8 +390,9 @@ final class PqSign2Tests: XCTestCase {
         pcTeam("ik2a13", "ik2b13")
         let vault = try session(b) { try meVault($0).text("id")! }
         setPqSig(vault, "ik2b13", try ac.signPq(ac.newKeyset(), try messageFor(vault, "ik2b13")))
-        let e = assertThrows(KeyNotTrusted.self) { try Lab.sync(b) }
-        XCTAssertTrue(e?.message.contains("post-quantum signature") == true, e?.message ?? "")
+        let refused = try Lab.sync(b).failed                 // the vault is left out; the sync itself goes on
+        XCTAssertEqual(refused.map { $0.id }, [vault])
+        XCTAssertTrue(refused.first?.reason.contains("post-quantum signature") == true, "\(refused)")
         XCTAssertFalse(b.account.vaultIds().contains(vault))
         XCTAssertNil(b.account.contact("ik2a13"), "nothing changed")
     }
@@ -404,8 +405,8 @@ final class PqSign2Tests: XCTestCase {
         pcTeam("ik2a14", "ik2b14")
         // The server withholds the signer's PQ keys: the phone cannot check its ML-DSA one.
         Lab.pc("record_put", ["who": "ik2a14", "fields": Obj(["mlkem_public", "mldsa_public", "pq_sig", "pq_sig_mldsa"].map { ($0, "") })])
-        let e = assertThrows(KeyNotTrusted.self) { try Lab.sync(b) }
-        XCTAssertTrue(e?.message.contains("cannot check") == true, e?.message ?? "")
+        let refused = try Lab.sync(b).failed
+        XCTAssertTrue(refused.count == 1 && refused[0].reason.contains("cannot check"), "\(refused)")
         XCTAssertEqual(b.account.vaultIds(), [b.account.personalId])
         XCTAssertNil(b.account.contact("ik2a14"), "a first-seen contact is kept only once the key checks out")
     }
@@ -430,7 +431,8 @@ final class PqSign2Tests: XCTestCase {
         let held = b.account.vaultRecord(vault).int("key_generation")
         let real = b.account.contact("ik2a15")!.mldsaPublic
         XCTAssertNotNil(real)
-        assertThrows(KeyNotTrusted.self) { try Lab.sync(b) }
+        XCTAssertEqual(try Lab.sync(b).failed.map { $0.name }, ["Team"])
+        assertThrows(KeyNotTrusted.self) { try session(b) { try AccountSync.reconcileVaults(b.account, $0) } }
         XCTAssertEqual(b.account.vaultRecord(vault).int("key_generation"), held)
         XCTAssertEqual(b.account.contact("ik2a15")!.mldsaPublic, real)
     }

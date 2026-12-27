@@ -200,6 +200,33 @@ final class AppModelLabTests: XCTestCase {
         XCTAssertEqual(m.accountLine, justSynced(phone))
     }
 
+    /// SEC-64: a vault that cannot be synced is named with its reason, and the account's line does not say "Synced" now.
+    func testAVaultThatFailsIsNamedInTheSummary() throws {
+        let phone = try nora("one-fails")
+        let m = phone.model
+        let id = try m.open!.createVault("Nora's odd one")
+        m.sync()
+        let before = m.settings.lastSynced("nora")
+        phone.clock.now += 3600
+        try m.open!.account.markVault(id, ("key_generation", .int(7)))
+        m.sync()
+        XCTAssertTrue(m.syncTrouble?.failed.first?.hasPrefix("“Nora's odd one” was not synced: The server offers an older key") ?? false)
+        XCTAssertEqual(m.syncTrouble?.failed.count, 1)
+        XCTAssertNotEqual(m.message, "Up to date")
+        XCTAssertEqual(m.settings.lastSynced("nora"), before)
+        XCTAssertFalse(m.offline)
+        m.setSyncOnUnlock(true)
+        m.lock()
+        XCTAssertNil(m.syncTrouble, "nothing over the lock screen")
+        m.unlock(username: "nora", password: "nora's pass", kit: nil)
+        XCTAssertEqual(m.syncTrouble?.failed.count, 1, "said after the sync at unlock too")
+        try m.open!.account.markVault(id, ("key_generation", .int(0)))
+        m.setSyncOnUnlock(false)
+        m.syncTroubleAgain()
+        XCTAssertNil(m.syncTrouble)
+        XCTAssertNotEqual(m.settings.lastSynced("nora"), before)
+    }
+
     func testLockedWhileASyncRunsNothingShowsOverTheLockScreen() throws {
         let phone = try nora("lock-syncing", queued: true)
         phone.worker.drain()
