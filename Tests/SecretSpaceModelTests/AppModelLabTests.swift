@@ -356,6 +356,12 @@ final class AppModelLabTests: XCTestCase {
         m.sync()
         XCTAssertNil(m.open)
         XCTAssertNil(m.question)
+        XCTAssertNil(m.message, "the lock screen names no vault (SEC-62)")
+        m.unlock(username: "nora", password: "nora's pass", kit: nil)
+        var again = 0
+        m.questionAsked = { q in again += 1; q.answer(nil) }
+        m.sync()
+        XCTAssertEqual(again, 1, "it was left for this Sync")
         XCTAssertEqual(m.message, "Personal: left for the next Sync")
     }
 
