@@ -397,7 +397,6 @@ struct ServerLogScreen: View {
     let vaultId: String
     @State private var lines: [(String, String)]? = nil
     @State private var asked = false
-    @State private var asked = false
     @Environment(\.look) private var look
 
     var body: some View {
