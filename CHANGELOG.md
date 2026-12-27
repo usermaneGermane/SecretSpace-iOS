@@ -4,11 +4,16 @@ Every released version of SecretSpace-iOS, newest first. Built from the [GitHub 
 
 ## [5.1.10](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.10) - 2026-12-27
 
-**SecretSpace for iPhone 5.1.10:** the buttons at the top stay free while the app syncs.
+**SecretSpace for iPhone 5.1.10:** the buttons at the top stay free while the app syncs, and a clear message when your server cannot be reached.
 
 - **The problem:** while the app synced, the *Syncing…* bar lay over the top of the screen. On the vault screen it covered Sync, Lock and the menu with Settings until the sync was done.
-- **Now** the vault screen says *Syncing…* in the line under your name, where it otherwise says *Synced with your server*. Nothing is covered and nothing moves. The other screens show it at the bottom, in a place of its own.
+- **Now** the vault screen says *Syncing…* in the line under your name. Nothing is covered and nothing moves. The other screens show it at the bottom, in a place of its own.
 - **You can go on while it syncs:** open entries, Settings, Vaults and Archive, or lock the app. Import and Export wait until the sync is done. Members and the Server log load when it is done. Anything else that has to wait now says so; before, it did nothing.
+- **When your server can't be reached,** pressing Sync now says so in plain words: your vaults keep working and your changes go to the server at the next sync. *Try again* is right there, and the technical part is a small line below. Look also in the iPhone's *Local Network* setting; the message says where.
+- **No message at every unlock:** with *Sync when I unlock* on and the server away, the line under your name says *Offline* and nothing pops up.
+- **The line under your name tells the truth:** it said *Synced with your server* even after a sync that failed. Now it says when the last sync went through, for example *Synced 14:05* or *Offline · synced 14:05*.
+- **Faster to know:** the app waits 10 seconds for a server that does not answer, not 20.
+- **A connection that breaks off** half-way is called that, and no longer a rejected certificate or an unexpected reply.
 - **Locking during a sync:** the sync still finishes. If it has a question or a result, nothing of that appears over the lock screen any more. The question comes at the next Sync.
 
 No change to the vault format, the account on the server or the sync protocol.

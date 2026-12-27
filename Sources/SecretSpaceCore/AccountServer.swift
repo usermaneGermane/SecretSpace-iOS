@@ -15,7 +15,17 @@ import CCurlShim
 /// Anything that stopped a sync, phrased for the user.
 open class SyncError: SecretSpaceError, @unchecked Sendable {}
 public final class Conflict409: SyncError, @unchecked Sendable {}
-public final class ServerUnreachable: SyncError, @unchecked Sendable {}
+/// No answer: not on its network, switched off, or the connection broke off. `detail` is the system's own word for it.
+public final class ServerUnreachable: SyncError, @unchecked Sendable {
+    public let url: String
+    public let detail: String
+    public init(_ url: String, _ detail: String) {
+        self.url = url
+        self.detail = detail
+        super.init("Your server can't be reached (\(url)). Check that this phone is on its network or VPN, and that " +
+                   "the server is on.")
+    }
+}
 public final class LoginFailed: SyncError, @unchecked Sendable {}
 public final class KeyNotTrusted: SyncError, @unchecked Sendable {}
 public final class KeyChanged: SyncError, @unchecked Sendable {}
@@ -185,6 +195,9 @@ open class AccountServer {
     public let url: String
     let caFile: String
     let timeout: TimeInterval
+    /// Every sync starts with GET /health: a server that is not there is known after this, not after `timeout`.
+    static let FIRST_ANSWER: TimeInterval = 10
+    private func timeout(for target: URL) -> TimeInterval { target.path.hasSuffix("/health") ? min(timeout, Self.FIRST_ANSWER) : timeout }
     public var token = ""
     public private(set) var version = ""
     /// Set by AccountSync.loggedIn: logs this session in again. A call the
@@ -281,9 +294,11 @@ open class AccountServer {
         return trust
     }
 
-    /// Why a request got no answer, in the three kinds the user is told apart.
+    /// Why a request got no answer, in the kinds the user is told apart.
     enum Failure: Error {
         case certificate(String)
+        /// The secure connection was not made, and not because of the certificate.
+        case noTls(String)
         case unreachable(String)
         case other(String)
     }
@@ -291,7 +306,7 @@ open class AccountServer {
     #if canImport(Security)
     static func isCertificateError(_ e: URLError) -> Bool {
         [.serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
-         .serverCertificateNotYetValid, .secureConnectionFailed, .clientCertificateRejected,
+         .serverCertificateNotYetValid, .clientCertificateRejected,
          .clientCertificateRequired].contains(e.code)
     }
 
@@ -303,7 +318,7 @@ open class AccountServer {
     /// URLSession, the pinned certificates checked by its delegate.
     private func send(_ method: String, _ target: URL, _ headers: [(String, String)], _ body: Data?,
                       _ trust: PinnedTrust?) -> Result<(Int, Data), Failure> {
-        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout(for: target))
         request.httpMethod = method
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.httpBody = body
@@ -314,6 +329,7 @@ open class AccountServer {
         guard let e = error as? URLError else { return .failure(.other(error.localizedDescription)) }
         let detail = "\(e.localizedDescription) [\(e.code.rawValue)]"
         if Self.isCertificateError(e) { return .failure(.certificate(detail)) }
+        if e.code == .secureConnectionFailed { return .failure(.noTls(detail)) }
         if Self.isUnreachable(e) { return .failure(.unreachable(detail)) }
         return .failure(.other(detail))
     }
@@ -328,7 +344,7 @@ open class AccountServer {
         var result = ss_http_result()
         defer { ss_http_free(&result) }
         let ca: String? = trust == nil ? nil : pemPath
-        let millis = Int(timeout * 1000)
+        let millis = Int(timeout(for: target) * 1000)
         let code: Int32 = headerPointers.withUnsafeBufferPointer { hp in
             let payload = body ?? Data()
             return payload.withUnsafeBytes { raw in
@@ -344,7 +360,9 @@ open class AccountServer {
         case 0:
             let data = result.body.map { Data(bytes: $0, count: result.body_len) } ?? Data()
             return .success((Int(result.status), data))
-        case 35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91:      // TLS and certificates
+        case 35:                              // the TLS handshake, not the certificate
+            return .failure(.noTls(detail))
+        case 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91:      // TLS and certificates
             return .failure(.certificate(detail))
         case 5, 6, 7, 28, 45, 52, 55, 56:     // no proxy, no name, no connection, timeout, cut off
             return .failure(.unreachable(detail))
@@ -413,8 +431,9 @@ open class AccountServer {
             throw SyncError("The server's certificate was rejected (\(detail)). If it is self-signed, " +
                             "give this device the server's certificate file.")
         case .failure(.unreachable(let detail)):
-            throw ServerUnreachable("Could not reach \(url) (\(detail)). Check the address, and that this " +
-                                    "phone is on the server's network or VPN.")
+            throw ServerUnreachable(url, detail)
+        case .failure(.noTls(let detail)):
+            throw SyncError("No secure connection to the server (\(detail)). Check the address and the port, then try again.")
         case .failure(.other(let detail)):
             throw SyncError("Unexpected reply from the server: \(detail)")
         }

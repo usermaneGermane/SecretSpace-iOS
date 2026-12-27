@@ -25,6 +25,7 @@ struct RootView: View {
         .dialogHost()
         .overlay(alignment: .bottom) { Toast(model: model) }
         .overlay { if let question = model.question { ConflictDialog(model: model, question: question) } }
+        .overlay { if let detail = model.serverAway { ServerAwayDialog(model: model, detail: detail) } }
     }
 
     @ViewBuilder private var screen: some View {
@@ -94,6 +95,26 @@ struct Toast: View {
                 if model.message == message { model.message = nil }
             }
             .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// Sync was pressed and the server does not answer: what that means, and Try again.
+struct ServerAwayDialog: View {
+    let model: AppModel
+    let detail: String
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.serverAwayTitle, dismiss: nil) {
+            VStack(alignment: .leading, spacing: Sp.m) {
+                Text(AppModel.serverAwayText).font(Typo.body).foregroundStyle(look.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Muted(detail, Typo.caption)
+            }
+        } buttons: {
+            QuietButton("Close") { model.serverAwayRead() }
+            MainButton("Try again") { model.serverAwayAgain() }
         }
     }
 }

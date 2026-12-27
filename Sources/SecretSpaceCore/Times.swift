@@ -27,6 +27,14 @@ public enum Times {
         return "\(two(t.day)) \(MONTHS[t.month - 1]) \(t.year), \(two(t.hour)):\(two(t.minute))"
     }
 
+    /// The account's line (the PC's synced_text): "Synced 07:31" today, "Synced 12 Dec" before. While the
+    /// server cannot be reached, "Offline" comes first. Without a time (none was kept before 5.1.10): "On your server".
+    public static func synced(_ stamp: String?, offline: Bool, now: Date = Date(), zone: TimeZone = .current) -> String {
+        let when = short(stamp, now: now, zone: zone)
+        if offline { return when.isEmpty ? "Offline" : "Offline \u{00B7} synced \(when)" }
+        return when.isEmpty ? "On your server" : "Synced \(when)"
+    }
+
     /// Short enough for a list row: the time for today, the day and month this year, else the month and year.
     public static func short(_ stamp: String?, now: Date = Date(), zone: TimeZone = .current) -> String {
         guard let t = parse(stamp, zone) else { return "" }

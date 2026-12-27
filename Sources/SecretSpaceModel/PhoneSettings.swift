@@ -86,6 +86,10 @@ public final class PhoneSettings {
         }
     }
 
+    /// When `username`'s vaults were last brought in step with the server, on this phone.
+    public func lastSynced(_ username: String) -> String? { store.string("synced:" + username) }
+    public func setLastSynced(_ username: String, _ stamp: String?) { store.set("synced:" + username, stamp) }
+
     public var sortLabel: String { Self.SORT_ORDERS.first { $0.0 == sortOrder }?.1 ?? "" }
 
     public static func lockLabel(_ minutes: Int) -> String {
