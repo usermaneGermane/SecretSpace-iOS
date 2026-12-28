@@ -204,7 +204,7 @@ final class SyncSecurityTests: XCTestCase {
         XCTAssertTrue(open.vaultStatus(id).0.hasPrefix("Not on the server: it has another vault"))
         XCTAssertEqual(try sync(open, server).vaultList?.gone, [], "said once, and it stops no sync")
 
-        let before = Entries.accountsOf(open.data[id]!)[0]["id"] as! String
+        let before = Entries.accountsOf(try XCTUnwrap(open.data[id], "the vault is gone"))[0]["id"] as! String
         let new = try open.putVaultBack(id)
         XCTAssertNotEqual(new, id)
         XCTAssertEqual(try sync(open, server).vaultList?.uploaded, ["Diary"])

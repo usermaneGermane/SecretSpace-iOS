@@ -116,11 +116,15 @@ final class PhoneSecurityTests: XCTestCase {
     func testACopiedPasswordClearsAlsoWhenTheTimeWasSetBack() {
         let phone = Phone("clip-back")
         makeLocalAccount(phone)
-        phone.model.copy("Password", "s3cret", sensitive: true)
-        phone.clock.now += 31
-        phone.clock.setTimeOfDay(0)
-        phone.model.cameBack()
-        XCTAssertNil(phone.pasteboard.string)
+        let start = phone.clock.now
+        for shown in [0, start + 5] {           // long ago, or only a little: 5 seconds seem to have passed, not 31
+            phone.clock.now = start
+            phone.model.copy("Password", "s3cret", sensitive: true)
+            phone.clock.now += 31
+            phone.clock.setTimeOfDay(shown)
+            phone.model.cameBack()
+            XCTAssertNil(phone.pasteboard.string, "\(shown)")
+        }
     }
 
     // ------------------------------------------------------------------ an unencrypted address
