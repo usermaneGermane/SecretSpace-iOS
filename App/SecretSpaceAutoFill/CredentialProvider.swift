@@ -178,6 +178,10 @@ private struct FillScreen: View {
         if shown.isEmpty {
             Muted(AppModel.autofillEmpty(query: query, webDomain: domain), Typo.body).padding(.vertical, Sp.s)
         }
+        if let refused = model.autofillRefused(webScheme: scheme, query: query) {
+            Text(refused).font(Typo.small).foregroundStyle(look.warn).fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, Sp.s)
+        }
         ScrollView {
             LazyVStack(spacing: Sp.s) {
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, pair in

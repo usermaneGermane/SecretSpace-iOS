@@ -170,7 +170,8 @@ final class GettingInTests: XCTestCase {
         let phone = Phone("lock")
         makeLocalAccount(phone)
         let m = phone.model
-        m.startNewPhrase()
+        m.startNewPhrase(password: "pw")
+        XCTAssertNotNil(m.newPhrase)
         m.copy("Password", "s3cret", sensitive: true)
         XCTAssertEqual(phone.pasteboard.string, "s3cret")
         m.lock()

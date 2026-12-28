@@ -23,6 +23,13 @@ struct RootView: View {
                 }
         }
         .dialogHost()
+        .overlay {
+            // An http:// address of another machine, on any screen that takes one: nothing is sent before "Continue".
+            if model.plainHttp != nil {
+                ConfirmDialog(AppModel.plainHttpTitle, text: AppModel.plainHttpText, action: "Continue", danger: false,
+                              dismiss: { model.plainHttpCancel() }) { model.plainHttpContinue() }
+            }
+        }
         .overlay(alignment: .bottom) { Toast(model: model) }
         .overlay { if let question = model.question { ConflictDialog(model: model, question: question) } }
         .overlay { if let detail = model.serverAway { ServerAwayDialog(model: model, detail: detail) } }

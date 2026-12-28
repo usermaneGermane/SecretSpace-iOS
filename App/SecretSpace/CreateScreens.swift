@@ -179,7 +179,8 @@ struct CreateCheckScreen: View {
                     StepHead(step: 4, heading: "Check your phrase", text: AppModel.checkWordsHeading())
                     Card {
                         ForEach(AppModel.CHECK_WORDS, id: \.self) { n in
-                            Field("Word \(n)", text: Binding(get: { typed[n] ?? "" }, set: { typed[n] = $0; error = nil }))
+                            WordsField("Word \(n)", text: Binding(get: { typed[n] ?? "" }, set: { typed[n] = $0; error = nil }),
+                                       single: true)
                         }
                         if creating.url != nil {
                             Field("Sign-up code", text: $code, secret: true, supporting: "The server's token, as in step 1")

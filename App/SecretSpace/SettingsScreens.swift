@@ -297,6 +297,9 @@ private struct UpdateSettings: View {
 private struct PasswordSettings: View {
     let model: AppModel
     @State private var changing = false
+    @State private var askingForKit = false
+    @State private var askingForPhrase = false
+    @State private var kit: (name: String, text: String)? = nil
     @State private var saving = false
 
     var body: some View {
@@ -309,18 +312,40 @@ private struct PasswordSettings: View {
             SectionLabel("Emergency Kit")
             Muted("Your Secret Key again — with the master password it opens this account on another device.", Typo.caption)
             Gap(Sp.s)
-            QuietButton("Save kit…") { model.away = true; saving = true }
+            QuietButton("Save kit…") { askingForKit = true }.disabled(model.busy != nil)
             Rule()
             SectionLabel("Recovery phrase")
             Muted("12 words that open the account if the master password is forgotten. Lost them, or someone saw them? " +
                   "Make new ones: the old words then open nothing.", Typo.caption)
             Gap(Sp.s)
-            QuietButton("New phrase…") { model.startNewPhrase() }.disabled(model.busy != nil)
+            QuietButton("New phrase…") { askingForPhrase = true }.disabled(model.busy != nil)
         }
         .dialog(changing) { if changing { ChangePasswordDialog(model: model) { changing = false } } }
-        .fileExporter(isPresented: $saving, document: TextFile(model.accountKit()?.text ?? ""), contentType: .plainText,
-                      defaultFilename: model.accountKit()?.name ?? "SecretSpace Emergency Kit.txt") { result in
+        .dialog(askingForKit) {
+            if askingForKit {
+                PasswordDialog("Save Emergency Kit", text: AppModel.KIT_ASKS, action: "Save kit", busy: model.busy != nil,
+                               dismiss: { askingForKit = false }) { typed in
+                    model.accountKit(password: typed) { made in
+                        kit = made
+                        askingForKit = false
+                        model.away = true
+                        saving = true
+                    }
+                }
+            }
+        }
+        .dialog(askingForPhrase) {
+            if askingForPhrase {
+                PasswordDialog("New recovery phrase", text: AppModel.PHRASE_ASKS, action: "Make new words",
+                               busy: model.busy != nil, dismiss: { askingForPhrase = false }) {
+                    model.startNewPhrase(password: $0)            // right: its own screen comes
+                }
+            }
+        }
+        .fileExporter(isPresented: $saving, document: TextFile(kit?.text ?? ""), contentType: .plainText,
+                      defaultFilename: kit?.name ?? "SecretSpace Emergency Kit.txt") { result in
             model.away = false
+            kit = nil
             if case .success = result { model.say("Emergency Kit saved — print it or keep it offline") }
         }
     }
@@ -399,8 +424,8 @@ struct RecoverScreen: View {
                 Gap()
                 Card {
                     Field("Username", text: $name)
-                    Field("Recovery phrase", text: Binding(get: { phrase }, set: { phrase = $0.lowercased() }), multiline: true,
-                          supporting: "The 12 words, in order, with spaces between them")
+                    WordsField("Recovery phrase", text: $phrase,
+                               supporting: "The 12 words, in order, with spaces between them")
                     if !here {
                         Gap(Sp.s)
                         Muted("This phone does not have this account: it comes from its server.", Typo.caption)

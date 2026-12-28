@@ -244,13 +244,13 @@ final class SettingsTests: XCTestCase {
         let old = makeLocalAccount(phone)
         let m = phone.model
         m.screen = .settings
-        m.startNewPhrase()
+        m.startNewPhrase(password: "pw")
         XCTAssertEqual(m.screen, .newPhrase)
         XCTAssertEqual(m.newPhraseNote, "Write these 12 words on paper, in order. When you save them, the old words stop working.")
         m.dropNewPhrase()
         XCTAssertNil(m.newPhrase)
         XCTAssertEqual(m.screen, .settings)
-        m.startNewPhrase()
+        m.startNewPhrase(password: "pw")
         let fresh = m.newPhrase!.recoveryPhrase
         m.saveNewPhrase()
         XCTAssertEqual(m.message, "New recovery phrase saved. The old one opens nothing any more.")
@@ -392,15 +392,17 @@ final class SettingsTests: XCTestCase {
         m.readImport(URL(fileURLWithPath: "/nonexistent/file.csv"), vaultId: vid, vaultName: "Personal") { asked = $0 }
         XCTAssertEqual(m.message, "Could not read the file: That file cannot be read.")
 
-        let out = try m.exportFile(vid, json: false)
+        var made: AppModel.ExportFile? = nil
+        m.exportFile(vid, json: false, password: "pw") { made = $0 }
+        let out = try XCTUnwrap(made)
         XCTAssertEqual(out.name, "dana-passwords.csv")
         XCTAssertEqual(out.count, 2)
         XCTAssertTrue(out.text.contains("GitHub"))
-        XCTAssertEqual(try m.exportFile(vid, json: true).name, "dana-passwords.json")
-        let target = tempDir("export").appendingPathComponent("out.json")
-        m.export(vid, json: true, to: target)
+        m.exportFile(vid, json: true, password: "pw") { made = $0 }
+        XCTAssertEqual(made?.name, "dana-passwords.json")
+        XCTAssertEqual(made?.text.contains("Bank"), true)
+        m.exported(out.count)
         XCTAssertEqual(m.message, "Exported 2 account(s) in plain text. Delete the file once you are done with it.")
-        XCTAssertTrue(try String(contentsOf: target, encoding: .utf8).contains("Bank"))
         XCTAssertTrue(AppModel.exportWarning("Personal").hasPrefix("This writes every password of “Personal”"))
     }
 
@@ -408,7 +410,9 @@ final class SettingsTests: XCTestCase {
         let phone = Phone("kit-again")
         makeLocalAccount(phone)
         let m = phone.model
-        let kit = m.accountKit()!
+        var made: (name: String, text: String)? = nil
+        m.accountKit(password: "pw") { made = $0 }
+        let kit = made!
         XCTAssertEqual(kit.name, "SecretSpace Emergency Kit - dana.txt")
         XCTAssertTrue(kit.text.contains(m.open!.account.secretKeyText))
         let target = tempDir("kit").appendingPathComponent("k.txt")

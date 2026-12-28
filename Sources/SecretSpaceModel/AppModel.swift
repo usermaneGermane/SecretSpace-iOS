@@ -87,6 +87,9 @@ public final class AppModel {
     public static let ALL = "*all*"
     /// A new account or a recovery half made is dropped after this long away (seconds).
     public static let DROP_NEW_ACCOUNT_SECONDS = 10 * 60.0
+    /// A picker, the camera or a prompt in front holds off the lock for this long (seconds), or for the time chosen
+    /// in Settings when that is longer.
+    public static let PICKER_SECONDS = 2 * 60.0
     /// The largest file an import reads.
     public static let MAX_IMPORT_BYTES = 20 * 1024 * 1024
 
@@ -127,13 +130,15 @@ public final class AppModel {
         public let failed: [String]
         public let others: [String]
     }
+    /// An unencrypted address of another machine was entered: the dialog about it is up, and nothing is sent yet.
+    public private(set) var plainHttp: PlainHttpAsk? = nil
     public private(set) var newerRelease: UpdateCheck.Release? = nil
     /// Settings → Sync server: the server's admin web page, as its /health last said (checkAdminPage).
     public internal(set) var adminPage: AdminPage = .hidden
 
-    /// When the app went to the background; it locks if it stays there too long.
-    @ObservationIgnored private var leftAt = 0.0
-    /// A picker, the camera or the Face ID prompt is in front: that is not leaving the app.
+    /// When the app went to the background (Clock.uptime); it locks if it stays there too long.
+    @ObservationIgnored private var leftAt: Double? = nil
+    /// A picker, the camera or the Face ID prompt is in front: that is not leaving the app, for PICKER_SECONDS.
     @ObservationIgnored public var away = false
     /// True while the membership check after an unlock runs: no Sync press runs alongside.
     @ObservationIgnored public private(set) var checking = false
@@ -150,7 +155,7 @@ public final class AppModel {
         try? FileManager.default.createDirectory(at: homeDir, withIntermediateDirectories: true)
         store = AccountStore(homeDir, secrets: secrets, readOnly: inExtension)
         let clock = services.clock
-        lockout = Lockout(homeDir.appendingPathComponent("unlock_failures.json"), clock: { Int64(clock.now) })
+        lockout = Lockout(homeDir.appendingPathComponent("unlock_failures.json"), uptime: { clock.uptime })
         settings = PhoneSettings(services.settings)
         biometrics = Biometrics(services.keyVault, services.settings)
         clipboard = Clipboard(services.pasteboard, services.clock)
@@ -199,9 +204,41 @@ public final class AppModel {
     static func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
     static func blank(_ s: String?) -> Bool { s.map { trim($0).isEmpty } ?? true }
 
+    // ------------------------------------------------------------------ an unencrypted server address
+    public struct PlainHttpAsk {
+        public let url: String
+        let go: () -> Void
+    }
+
+    /// `go` at once, or -- for an http:// address of another machine -- only after the user agreed (the PC's
+    /// plain_http_ok). Everything that takes a server address goes through here before anything is sent.
+    func agreed(to url: String?, _ go: @escaping () -> Void) {
+        guard let url, Servers.isPlainRemote(url) else { return go() }
+        if let busy { return say(Self.stillRunning(busy)) }
+        plainHttp = PlainHttpAsk(url: Self.trim(url), go: go)
+    }
+
+    /// "Continue" in that dialog.
+    public func plainHttpContinue() {
+        guard let ask = plainHttp else { return }
+        plainHttp = nil
+        ask.go()
+    }
+
+    /// "Cancel": nothing was sent, the screen stays as it is.
+    public func plainHttpCancel() { plainHttp = nil }
+
     // ------------------------------------------------------------------ getting in
     public func signIn(url: String, certificate: URL?, username: String, password: String, kit: String,
                        onNeedsKit: @escaping () -> Void = {}) {
+        agreed(to: url) {
+            self.signInNow(url: url, certificate: certificate, username: username, password: password, kit: kit,
+                           onNeedsKit: onNeedsKit)
+        }
+    }
+
+    private func signInNow(url: String, certificate: URL?, username: String, password: String, kit: String,
+                           onNeedsKit: @escaping () -> Void) {
         run("Signing in…") {
             let ca = try certificate.map { try self.keepCertificate($0, url) } ?? ""
             do {
@@ -221,6 +258,12 @@ public final class AppModel {
     /// Step 1: the server answers (if there is one) and the keys are made;
     /// nothing is written yet. A nil `url` is an account on this phone only.
     public func startCreate(url: String?, certificate: URL?, code: String, username: String, password: String) {
+        agreed(to: url) {
+            self.startCreateNow(url: url, certificate: certificate, code: code, username: username, password: password)
+        }
+    }
+
+    private func startCreateNow(url: String?, certificate: URL?, code: String, username: String, password: String) {
         run("Making the account's keys…") {
             let address = url.map(Self.trim)
             var ca = ""
@@ -339,10 +382,27 @@ public final class AppModel {
         }
     }
 
-    public func startNewPhrase() {
-        guard let account = open?.account else { return }
-        newPhrase = Recovery.NewPhrase(account)
-        screen = .newPhrase
+    /// `work` on the open account, once `password` proved to be its master password; else it is said and nothing
+    /// happens. For what shows or writes a secret of the whole account: an unlocked phone in someone else's hands
+    /// must not be enough. Face ID does not count, as on the PC.
+    func withMasterPassword(_ password: String, _ work: @escaping (OpenAccount) throws -> Void) {
+        guard let open else { return }
+        run("Checking…") {
+            if !open.account.checkPassword(password) { throw AppError("That is not the master password.") }
+            try work(open)
+        }
+    }
+
+    /// Settings → New phrase: the master password first (the new words open the account without it).
+    public func startNewPhrase(password: String) {
+        withMasterPassword(password) { open in
+            let fresh = Recovery.NewPhrase(open.account)
+            self.ui {
+                if self.open !== open { return }           // locked meanwhile
+                self.newPhrase = fresh
+                self.screen = .newPhrase
+            }
+        }
     }
 
     public func saveNewPhrase() {
@@ -364,6 +424,12 @@ public final class AppModel {
 
     /// Forgot your master password? Step 1: the words open the account's keys (from the server if not here).
     public func startRecovery(username: String, phrase: String, url: String, certificate: URL?) {
+        agreed(to: url) {
+            self.startRecoveryNow(username: username, phrase: phrase, url: url, certificate: certificate)
+        }
+    }
+
+    private func startRecoveryNow(username: String, phrase: String, url: String, certificate: URL?) {
         run("Checking the words…") {
             let typed = Self.trim(url)
             let address = typed.count > 8 ? typed : ""
@@ -420,11 +486,15 @@ public final class AppModel {
                 kitText(p.username, p.secretKeyText, p.opened.server?.text("url")))
     }
 
-    /// The open account's Emergency Kit (Settings → Save kit), as a file's name and text.
-    public func accountKit() -> (name: String, text: String)? {
-        guard let account = open?.account else { return nil }
-        return ("SecretSpace Emergency Kit - \(account.username).txt",
-                kitText(account.username, account.secretKeyText, account.server?.text("url")))
+    /// The open account's Emergency Kit (Settings → Save kit), as a file's name and text: `ready` gets it once the
+    /// master password was right.
+    public func accountKit(password: String, _ ready: @escaping ((name: String, text: String)) -> Void) {
+        withMasterPassword(password) { open in
+            let account = open.account
+            let kit = ("SecretSpace Emergency Kit - \(account.username).txt",
+                       kitText(account.username, account.secretKeyText, account.server?.text("url")))
+            self.ui { if self.open === open { ready(kit) } }
+        }
     }
 
     /// Write `text` to a file the user picked (an Emergency Kit).
@@ -588,6 +658,7 @@ public final class AppModel {
         offline = false
         serverAway = nil
         syncTrouble = nil
+        plainHttp = nil
         let name = open?.account.username
         open = nil
         vaultId = nil
@@ -597,18 +668,22 @@ public final class AppModel {
 
     /// The app left the screen (scenePhase: background).
     public func wentAway() {
-        if !away { leftAt = services.clock.now }
+        leftAt = services.clock.uptime
     }
 
     /// The app is in front again (scenePhase: active).
     public func cameBack() {
-        let gone = leftAt == 0 ? 0 : services.clock.now - leftAt
-        if !away && open != nil && leftAt != 0 && gone >= Double(settings.lockMinutes) * 60 { lock() }
-        // A new account half made keeps longer (the words are being written down), but not for ever.
-        if !away && creating != nil && gone > Self.DROP_NEW_ACCOUNT_SECONDS { cancelCreate() }
-        if !away && (recovering != nil || recovered != nil) && gone > Self.DROP_NEW_ACCOUNT_SECONDS { cancelRecovery() }
+        if let leftAt {
+            // Uptime, not the time of day: that can be set back while the app is away.
+            let gone = Uptime.since(leftAt, services.clock.uptime)
+            let allowed = Double(settings.lockMinutes) * 60
+            if open != nil && gone >= (away ? max(allowed, Self.PICKER_SECONDS) : allowed) { lock() }
+            // A new account half made keeps longer (the words are being written down), but not for ever.
+            if creating != nil && gone > Self.DROP_NEW_ACCOUNT_SECONDS { cancelCreate() }
+            if (recovering != nil || recovered != nil) && gone > Self.DROP_NEW_ACCOUNT_SECONDS { cancelRecovery() }
+        }
         if !away && newPhrase != nil && open == nil { newPhrase = nil }
-        leftAt = 0
+        leftAt = nil
         // Back in front: whatever picker or prompt was open is closed now, so the next leaving counts.
         away = false
         clipboard.expireIfDue()
@@ -714,6 +789,10 @@ public final class AppModel {
     /// first Sync puts the vaults there. With a server already: a new address
     /// or certificate.
     public func connect(url: String, certificate: URL?, code: String) {
+        agreed(to: url) { self.connectNow(url: url, certificate: certificate, code: code) }
+    }
+
+    private func connectNow(url: String, certificate: URL?, code: String) {
         guard let account = open else { return }
         run("Connecting to the server…") {
             let address = Self.trim(url)

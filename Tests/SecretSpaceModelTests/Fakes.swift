@@ -37,7 +37,16 @@ final class TestWorker: Worker {
 }
 
 final class FakeClock: Clock {
-    var now: Double = 1_800_000_000
+    /// Time passes: both clocks go on.
+    var now: Double = 1_800_000_000 { didSet { uptime += now - oldValue } }
+    var uptime: Double = 5_000
+
+    /// Someone sets the time of day in the phone's Settings; the uptime does not care.
+    func setTimeOfDay(_ to: Double) {
+        let kept = uptime
+        now = to
+        uptime = kept
+    }
 }
 
 final class MemoryStore: KeyValueStore {
