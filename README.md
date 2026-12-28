@@ -370,8 +370,8 @@ working), or when it turns out to hold an old master password (changed on
 another device and synced): then the app says *The master password was
 changed. Enter the new one.*, and unlocking with the new one seals that, so
 Face ID works again. Changing the master password on the phone replaces it.
-The unlock screen asks for Face ID by itself once each time it appears (when
-the app is in front); after a cancel it waits for the button or the password.
+The unlock screen asks for Face ID only when you press **Unlock with Face ID**
+(since 5.4.0; before, it asked by itself each time it appeared).
 
 ## New in 5.1.2: a link to the server's admin page
 
