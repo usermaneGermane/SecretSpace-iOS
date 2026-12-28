@@ -62,6 +62,7 @@ public struct Bar<Actions: View>: View {
                 Color.clear.frame(width: Sp.m, height: 1)
             }
             Text(title).font(Typo.heading).foregroundStyle(look.text).lineLimit(1).truncationMode(.tail)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             actions
         }
@@ -656,6 +657,27 @@ public struct WordGrid: View {
 /// Text that may break only where a person would: after a dash of a Secret Key, between groups.
 public func breakAtDashes(_ text: String) -> String { text.replacingOccurrences(of: "-", with: "-\u{200B}") }
 
+/// A dialog's title, never cut off: on one line, a little smaller when that is
+/// what it takes; a longer one (a vault's name in it) goes on over more lines.
+/// (With the keyboard up a plain Text gave its second line away for "…".)
+struct DialogTitle: View {
+    @Environment(\.look) private var look
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(title).font(Typo.heading).lineLimit(1)
+            Text(title).font(Typo.s(18, bold: true)).lineLimit(1)
+            Text(title).font(Typo.s(17, bold: true)).lineLimit(1)
+            Text(title).font(Typo.heading).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(look.text)
+        .layoutPriority(1)
+    }
+}
+
 // ---------------------------------------------------------------------- dialogs
 /// A dialog in the desktop's look (Android's AlertDialog with the card colour
 /// and the dialog radius): a title, what it holds, its buttons; over a scrim.
@@ -678,7 +700,7 @@ public struct DialogBox<Content: View, Buttons: View>: View {
         ZStack {
             look.scrim.ignoresSafeArea().onTapGesture { dismiss?() }
             VStack(alignment: .leading, spacing: Sp.m) {
-                Text(title).font(Typo.heading).foregroundStyle(look.text)
+                DialogTitle(title)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) { content }.frame(maxWidth: .infinity, alignment: .leading)
                 }

@@ -16,6 +16,7 @@ Every released version of SecretSpace-iOS, newest first. Built from the [GitHub 
 - **Lock, clipboard and the delay after wrong passwords** go by the phone's running time, not by its date. A file picker holds the lock off for two minutes at most, or for the time you chose if that is longer.
 - **Keyboards:** no field corrects, suggests or learns. The recovery words are typed in a secure field.
 - **AutoFill:** on an http page the search no longer fills a login saved for https.
+- **The title of a window is no longer cut off** when the keyboard is open.
 - **Server replies** have a size limit and redirects are not followed.
 
 No change to the vault format or the encryption.
