@@ -2215,6 +2215,14 @@
       {
        "site": "Bank",
        "username": "me",
+       "password": "base-pw",
+       "replaced_at": "2026-01-02T03:04:05.000001Z",
+       "changed": [],
+       "rid": "ba71311cd6503c09"
+      },
+      {
+       "site": "Bank",
+       "username": "me",
        "password": "older",
        "replaced_at": "2025-12-01T00:00:00.000000Z",
        "changed": [
@@ -2233,14 +2241,14 @@
     "removed": 0,
     "unchanged": 1,
     "push": 0,
-    "history_in": 0,
-    "history_out": 0,
+    "history_in": 1,
+    "history_out": 1,
     "extra_in": 0,
     "extra_out": 0
    },
    "extra": {},
    "summary": "1 updated",
-   "needs_push": false,
+   "needs_push": true,
    "changed": true,
    "resolved": {
     "local": {
@@ -2261,6 +2269,14 @@
        },
        "id": "e",
        "history": [
+        {
+         "site": "Bank",
+         "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        },
         {
          "site": "Bank",
          "username": "me",
@@ -2296,6 +2312,14 @@
         {
          "site": "Bank",
          "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        },
+        {
+         "site": "Bank",
+         "username": "me",
          "password": "older",
          "replaced_at": "2025-12-01T00:00:00.000000Z",
          "changed": [
@@ -2325,6 +2349,14 @@
        },
        "id": "e",
        "history": [
+        {
+         "site": "Bank",
+         "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        },
         {
          "site": "Bank",
          "username": "me",
@@ -16088,6 +16120,14 @@
       {
        "site": "Bank",
        "username": "me",
+       "password": "base-pw",
+       "replaced_at": "2026-01-02T03:04:05.000001Z",
+       "changed": [],
+       "rid": "ba71311cd6503c09"
+      },
+      {
+       "site": "Bank",
+       "username": "me",
        "password": "older",
        "replaced_at": "2025-12-01T00:00:00.000000Z",
        "changed": [
@@ -16116,7 +16156,7 @@
     "removed": 0,
     "unchanged": 1,
     "push": 0,
-    "history_in": 0,
+    "history_in": 1,
     "history_out": 1,
     "extra_in": 0,
     "extra_out": 0
@@ -16144,6 +16184,14 @@
        },
        "id": "e",
        "history": [
+        {
+         "site": "Bank",
+         "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        },
         {
          "site": "Bank",
          "username": "me",
@@ -16189,6 +16237,14 @@
         {
          "site": "Bank",
          "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        },
+        {
+         "site": "Bank",
+         "username": "me",
          "password": "older",
          "replaced_at": "2025-12-01T00:00:00.000000Z",
          "changed": [
@@ -16228,6 +16284,14 @@
        },
        "id": "e",
        "history": [
+        {
+         "site": "Bank",
+         "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        },
         {
          "site": "Bank",
          "username": "me",
@@ -20212,7 +20276,17 @@
       "side": "r"
      },
      "id": "e",
-     "history_cleared_at": "2025-12-05T00:00:00.000000Z"
+     "history_cleared_at": "2025-12-05T00:00:00.000000Z",
+     "history": [
+      {
+       "site": "Bank",
+       "username": "me",
+       "password": "base-pw",
+       "replaced_at": "2026-01-02T03:04:05.000001Z",
+       "changed": [],
+       "rid": "ba71311cd6503c09"
+      }
+     ]
     }
    ],
    "conflicts": [],
@@ -20223,7 +20297,7 @@
     "removed": 0,
     "unchanged": 1,
     "push": 0,
-    "history_in": 0,
+    "history_in": 1,
     "history_out": 1,
     "extra_in": 0,
     "extra_out": 0
@@ -20250,7 +20324,17 @@
         "side": "r"
        },
        "id": "e",
-       "history_cleared_at": "2025-12-05T00:00:00.000000Z"
+       "history_cleared_at": "2025-12-05T00:00:00.000000Z",
+       "history": [
+        {
+         "site": "Bank",
+         "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        }
+       ]
       }
      ]
     },
@@ -20271,7 +20355,17 @@
         "side": "r"
        },
        "id": "e",
-       "history_cleared_at": "2025-12-05T00:00:00.000000Z"
+       "history_cleared_at": "2025-12-05T00:00:00.000000Z",
+       "history": [
+        {
+         "site": "Bank",
+         "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        }
+       ]
       }
      ]
     },
@@ -20292,7 +20386,17 @@
         "side": "r"
        },
        "id": "e",
-       "history_cleared_at": "2025-12-05T00:00:00.000000Z"
+       "history_cleared_at": "2025-12-05T00:00:00.000000Z",
+       "history": [
+        {
+         "site": "Bank",
+         "username": "me",
+         "password": "base-pw",
+         "replaced_at": "2026-01-02T03:04:05.000001Z",
+         "changed": [],
+         "rid": "ba71311cd6503c09"
+        }
+       ]
       }
      ]
     }

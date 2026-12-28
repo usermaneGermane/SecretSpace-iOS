@@ -919,6 +919,40 @@ public enum AccountCrypto {
                        salt: Data(count: SALT_LEN), kdf: KDF_NONE, passes: 0, memoryKib: 0, lanes: 0)
     }
 
+    /// What `recovery_sig` covers: whose recovery copy, and which one (the PC's recovery_message).
+    static func recoveryMessage(_ username: String, _ sealedRecovery: String) -> Data {
+        Data(Py.dumps(PyList([String(decoding: NOW.label("recovery copy"), as: UTF8.self), username,
+                              sha256(Data(sealedRecovery.utf8)).hex]), compact: true).utf8)
+    }
+
+    /// `recovery_sig`: the account vouches for a recovery copy it just made,
+    /// so its other devices know it from junk a server made up. Ed25519 only,
+    /// so that every device can check it (an iPhone before iOS 26 has no
+    /// ML-DSA): it protects no secret, the copy opens with the phrase alone.
+    public static func signRecovery(_ keyset: Keyset, _ username: String, _ sealedRecovery: String) throws -> String {
+        try sign(keyset, recoveryMessage(username, sealedRecovery))
+    }
+
+    /// Is `signature` this account's own over this recovery copy?
+    public static func recoverySigned(_ keyset: Keyset, _ username: String, _ sealedRecovery: String,
+                                      _ signature: String) -> Bool {
+        guard !signature.isEmpty, let key = try? signingKeyOf(keyset) else { return false }
+        return verify(signingKey: key, message: recoveryMessage(username, sealedRecovery), signature: signature)
+    }
+
+    /// No recovery copy is near this long (one is under 1 KB).
+    static let MAX_RECOVERY_CHARS = 16 * 1024
+
+    /// Does this look like a recovery copy? (Whether it opens, only the 12 words can tell.)
+    public static func isRecoveryCopy(_ sealed: String) -> Bool {
+        sealed.utf8.count <= MAX_RECOVERY_CHARS && (try? keysetHeader(sealed))?.kdf == KDF_NONE
+    }
+
+    /// A vault key's name in the list of keys a vault has had (Account.keyIsOld). It says nothing about the key.
+    static func vaultKeyId(_ vaultId: String, _ vaultKey: Data) -> String {
+        String(sha256(NOW.label("vault key id|") + Data(vaultId.utf8) + vaultKey).hex.prefix(32))
+    }
+
     public static func recoveryProof(_ keyset: Keyset) throws -> Data {
         try unb64(try completeKeyset(keyset)["recovery_proof"], "recovery proof")
     }

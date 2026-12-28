@@ -130,6 +130,8 @@ public final class AppModel {
         public let failed: [String]
         public let others: [String]
     }
+    /// Vaults of this account a sync found not on the server (any more): the dialog that lets the user decide.
+    public internal(set) var goneVaults: [String] = []
     /// An unencrypted address of another machine was entered: the dialog about it is up, and nothing is sent yet.
     public private(set) var plainHttp: PlainHttpAsk? = nil
     public private(set) var newerRelease: UpdateCheck.Release? = nil
@@ -658,6 +660,7 @@ public final class AppModel {
         offline = false
         serverAway = nil
         syncTrouble = nil
+        goneVaults = []
         plainHttp = nil
         let name = open?.account.username
         open = nil
@@ -751,9 +754,13 @@ public final class AppModel {
         if vaultId != Self.ALL && !(open?.account.vaultIds().contains(vaultId ?? "") ?? false) {
             vaultId = open?.account.personalId
         }
+        if let open, !v.gone.isEmpty {
+            goneVaults = open.vaults().filter { $0.goneFromServer && v.gone.contains($0.name) }.map { $0.id }
+        }
         return v.added.map { "New from the server: \($0)" } +
             v.removed.map { "\($0): no longer shared with you, so removed from this phone" } +
-            v.gone.map { "\($0): deleted on another device, kept on this phone only (see Vaults)" } +
+            v.gone.map { "\($0): not on the server, kept on this phone only (see Vaults)" } +
+            report.toCheck.map { "\($0): check its members (see Vaults)" } +
             // Owner decision U (5.0): an owner's sync gives a vault not yet post-quantum for everyone a new key.
             (report.upgraded.isEmpty ? [] : ["New post-quantum key for: " + report.upgraded.joined(separator: ", ")]) +
             // Owner decision I: before iOS 26 the vaults other than the personal one are skipped, which is no error.

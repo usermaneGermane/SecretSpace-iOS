@@ -28,7 +28,8 @@ public struct VaultListing {
             lines.append(!current.newerAppText.isEmpty ? "Read only: update to \(current.newerAppText) to change it."
                          : "Shared with you for reading only.")
         }
-        if !all && current.goneFromServer { lines.append("Deleted on the server by another device; kept here and not synced.") }
+        if !all && current.goneFromServer { lines.append("Not on the server; kept here and not synced. Decide in Vaults.") }
+        if !all && current.checkMembers { lines.append("Check the members of this vault (Vaults → Check members).") }
         return lines
     }
 
@@ -249,18 +250,19 @@ extension AppModel {
     }
 
     /// The Vaults screen's buttons for a vault, in Android's order.
-    public enum VaultAction: Equatable { case open, activity, members(String), rename, putBack, delete(String) }
+    public enum VaultAction: Equatable { case open, activity, checkMembers, members(String), rename, putBack, delete(String) }
 
     public func vaultActions(_ v: OpenAccount.VaultInfo) -> [VaultAction] {
         guard let open else { return [] }
-        let warning = open.vaultStatus(v.id).1
+        let gone = v.goneFromServer
         let owner = open.account.vaultRole(v.id) == AccountStore.ROLE_OWNER
         var actions: [VaultAction] = [.open, .activity]
+        if v.checkMembers && !gone { actions.append(.checkMembers) }
         if !v.personal { actions.append(.members(owner ? "Share" : "Members")) }
-        if !v.personal && owner && !warning { actions.append(.rename) }
+        if !v.personal && owner && !gone { actions.append(.rename) }
         // Only an owner's copy is put back: someone else's vault still on the server would be refused there,
         // and a removed member keeps nothing (owner, 2026-11-29).
-        if warning && owner { actions.append(.putBack) }
+        if gone && owner { actions.append(.putBack) }
         if !v.personal { actions.append(.delete(leaves(v.id) ? "Leave" : "Delete")) }
         return actions
     }
@@ -270,11 +272,30 @@ extension AppModel {
         screen = .vault
     }
 
+    /// The dialog "Not on the server any more" (goneVaults): its text for one of them.
+    public static let goneTitle = "Not on the server any more"
+    public func goneText(_ vaultId: String) -> String {
+        guard let open else { return "" }
+        let taken = open.account.vaultRecord(vaultId).flag("id_taken")
+        return (taken ? "The server did not take it: it has another vault with the same ID, which is not shared with you."
+                : "It was deleted on another device, or the server lost it.") +
+            " This phone kept its copy (\(countText(vaultId))), and does not sync it.\n\n" +
+            (taken ? "Put on the server, it becomes a vault of its own with a new ID and a new key."
+             : "Put it on the server again, and it is your own vault there; share it again with whom you like.")
+    }
+
+    /// "Decide later", or done with this one: the next, if any. The Vaults screen keeps offering both.
+    public func goneRead(_ vaultId: String) { goneVaults.removeAll { $0 == vaultId } }
+
     public func putVaultBack(_ vaultId: String, _ name: String) {
+        goneRead(vaultId)
         change("Saving…") { o in
-            try o.putVaultBack(vaultId)
+            let id = try o.putVaultBack(vaultId)
             let onServer = o.account.server != nil
-            self.ui { self.say(onServer ? "“\(name)” goes on the server again at the next Sync" : "“\(name)” is this phone's again") }
+            self.ui {
+                if self.vaultId == vaultId { self.vaultId = id }
+                self.say(onServer ? "“\(name)” goes on the server again at the next Sync" : "“\(name)” is this phone's again")
+            }
         }
     }
 
@@ -315,6 +336,7 @@ extension AppModel {
             }
             try o.deleteVault(vaultId)
             self.ui {
+                self.goneRead(vaultId)
                 if self.vaultId == vaultId { self.vaultId = o.account.personalId }
                 self.say(leaving ? "You left “\(name)”" : "Vault “\(name)” deleted")
             }

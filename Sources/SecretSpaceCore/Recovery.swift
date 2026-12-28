@@ -55,17 +55,22 @@ public enum Recovery {
                     ("login_key", .string(AccountCrypto.b64(loginKey))),
                     ("keyset", .string(sealedKeyset)),
                     ("recovery", .string(sealedRecovery)),
+                    ("recovery_sig", .string(try AccountCrypto.signRecovery(opened.keyset, username, sealedRecovery))),
                 ]))
                 // The server holds the new keys; this phone takes them from there as a sign-in does.
+                let account: Account
                 do {
-                    return try AccountSync.signIn(store, url, ca, username, password, secretKeyText).account
+                    account = try AccountSync.signIn(store, url, ca, username, password, secretKeyText).account
                 } catch {
                     throw SyncError("The account was recovered on the server, but this phone could not sign in " +
                                     "afterwards (\(messageOf(error))). Use \u{201C}Sign in from a server\u{201D} with the " +
                                     "new master password and the new Emergency Kit.")
                 }
+                // Made here, whether or not the server keeps its signature: the copy of the old phrase goes.
+                try account.setRecovery(sealedRecovery)
+                return account
             }
-            try store.replaceKeys(username, sealedKeyset, sealedRecovery, secret, password)
+            try store.replaceKeys(username, opened.keyset, sealedKeyset, sealedRecovery, secret, password)
             return try store.unlock(username, password)
         }
     }
@@ -78,11 +83,11 @@ public enum Recovery {
         var name = Py.strip(username)
         if name.isEmpty { throw ValueError("Enter the account name.") }
         _ = try AccountCrypto.phraseToEntropy(phrase)                      // typos first, offline
-        let sealed: String
+        let sealed: String?                                                // nil: this phone's own (recoverHere)
         let server: JSON?
         let local: Bool
         if store.accountExists(name) {
-            sealed = try store.readRecoveryCopy(name)
+            sealed = nil
             let s = try store.readAnyInfo(name).obj("server")
             server = (s?.text("url") ?? "").isEmpty ? nil : s
             local = true
@@ -101,14 +106,15 @@ public enum Recovery {
                 throw SyncError("This server cannot recover accounts yet: it needs SecretSpace Server 2.0.0 or newer.")
             }
             let reply = try remote.recoveryCopy(name)
-            if let given = reply.text("username"), !given.isEmpty { name = given }
+            name = try AccountSync.sameName(name, reply)
             sealed = reply.text("recovery") ?? ""
             server = .object([("url", .string(String(address))), ("ca_file", .string(caFile))])
             local = false
         }
         let keyset: Keyset
         do {
-            keyset = try AccountCrypto.recoverAccount(username: name, phrase: phrase, sealedRecovery: sealed)
+            keyset = try sealed.map { try AccountCrypto.recoverAccount(username: name, phrase: phrase, sealedRecovery: $0) }
+                ?? store.recoverHere(name, phrase)
         } catch let e as CryptoError {
             guard local, let server else { throw e }
             // The phrase may have been changed on another device: the server has the newest copy.
@@ -152,7 +158,7 @@ public enum Recovery {
                     throw SyncError("The server cannot take a new recovery phrase yet: it needs SecretSpace Server 2.0.0 " +
                                     "or newer. Nothing was changed.")
                 }
-                try remote.putRecovery(sealed)
+                try remote.putRecovery(sealed, try AccountCrypto.signRecovery(account.keyset, account.username, sealed))
             }
             try account.setRecovery(sealed)
         }

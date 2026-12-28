@@ -162,6 +162,59 @@ final class PhoneSecurityTests: XCTestCase {
         XCTAssertTrue(AppModel.plainHttpText.contains("lock you out there, or delete what it holds"))
     }
 
+    // ------------------------------------------------------------------ what the sync leaves to the user
+    func testAVaultNotOnTheServerAnyMoreIsTheUsersToDecide() throws {
+        let phone = Phone("gone")
+        makeLocalAccount(phone)
+        let m = phone.model
+        m.newVault("Attic")
+        m.newVault("Cellar")
+        let account = m.open!.account
+        try account.setServer("https://127.0.0.1:1")
+        let ids = [m.vault(named: "Attic")!.id, m.vault(named: "Cellar")!.id]
+        for (id, taken) in zip(ids, [false, true]) {
+            try account.markVault(id, ("on_server", .bool(true)), ("gone_from_server", .bool(true)), ("id_taken", .bool(taken)))
+        }
+        let report = OpenAccount.SyncReport()
+        let changes = AccountSync.VaultChanges()
+        changes.gone = ["Attic", "Cellar"]
+        report.vaultList = changes
+        XCTAssertEqual(m.vaultListLines(report).first, "Attic: not on the server, kept on this phone only (see Vaults)")
+        XCTAssertEqual(m.goneVaults, ids)
+        XCTAssertTrue(m.goneText(ids[0]).contains("deleted on another device, or the server lost it"))
+        XCTAssertTrue(m.goneText(ids[1]).contains("another vault with the same ID"))
+        XCTAssertEqual(m.vaultActions(m.vault(named: "Attic")!), [.open, .activity, .members("Share"), .putBack, .delete("Delete")])
+
+        m.putVaultBack(ids[1], "Cellar")
+        XCTAssertEqual(m.goneVaults, [ids[0]])
+        XCTAssertNotEqual(m.vault(named: "Cellar")!.id, ids[1], "the server has another vault with that id")
+        m.deleteVault(ids[0], "Attic", password: "nope")
+        XCTAssertEqual(m.goneVaults, [ids[0]])
+        m.deleteVault(ids[0], "Attic", password: "pw")
+        XCTAssertEqual(m.goneVaults, [])
+        XCTAssertNil(m.vault(named: "Attic"))
+    }
+
+    func testAVaultWhoseMembersWaitForACheckSaysSo() throws {
+        let phone = Phone("check-mark")
+        makeLocalAccount(phone)
+        let m = phone.model
+        m.newVault("Team")
+        let account = m.open!.account
+        try account.setServer("https://127.0.0.1:1")
+        let id = m.vault(named: "Team")!.id
+        try account.markVault(id, ("on_server", .bool(true)), ("check_members", .bool(true)))
+        let team = m.vault(named: "Team")!
+        XCTAssertEqual(m.vaultActions(team), [.open, .activity, .checkMembers, .members("Share"), .rename, .delete("Delete")])
+        XCTAssertTrue(m.open!.vaultStatus(id).1)
+        m.openVault(id)
+        XCTAssertEqual(m.listing()?.notes, ["Check the members of this vault (Vaults → Check members)."])
+        let report = OpenAccount.SyncReport()
+        report.vaultList = AccountSync.VaultChanges()
+        report.toCheck = ["Team"]
+        XCTAssertEqual(m.vaultListLines(report), ["Team: check its members (see Vaults)"])
+    }
+
     // ------------------------------------------------------------------ typing secrets
     /// The screens compile for iOS only, so their source is looked at: every text field of the app is one of the two
     /// in Parts.swift, neither lets the keyboard correct or learn, and the recovery words are typed in a secure one.

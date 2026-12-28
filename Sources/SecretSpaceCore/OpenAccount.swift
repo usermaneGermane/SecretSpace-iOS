@@ -30,6 +30,8 @@ public final class OpenAccount {
     public struct VaultInfo {
         public let id: String, name: String, role: String
         public let canWrite: Bool, shared: Bool, personal: Bool, goneFromServer: Bool
+        /// "Check the members of this vault" (AccountSync.upgradeState).
+        public let checkMembers: Bool
         /// "" or "SecretSpace 2.0 or newer": what this vault needs to be changed here.
         public let newerAppText: String
     }
@@ -57,6 +59,7 @@ public final class OpenAccount {
             return VaultInfo(id: id, name: file.name, role: account.vaultRole(id), canWrite: account.canWrite(id),
                              shared: id != account.personalId && account.isShared(id), personal: file.personal,
                              goneFromServer: account.vaultRecord(id).flag("gone_from_server"),
+                             checkMembers: account.vaultRecord(id).flag("check_members"),
                              newerAppText: account.needsNewerApp(id)
                                  ? (needs.isEmpty ? "a newer SecretSpace" : "SecretSpace \(needs) or newer") : "")
         }
@@ -217,8 +220,17 @@ public final class OpenAccount {
         return removed
     }
 
-    /// A vault deleted elsewhere and kept here goes back on the server at the next Sync.
-    public func putVaultBack(_ vaultId: String) throws { try AccountSync.putVaultBack(account, vaultId) }
+    /// A vault not on the server and kept here goes (back) on it at the next Sync. Returns its id, which is a new one
+    /// when the server has another vault with the old one.
+    @discardableResult
+    public func putVaultBack(_ vaultId: String) throws -> String {
+        let id = try AccountSync.putVaultBack(account, vaultId)
+        if id != vaultId {
+            data[vaultId] = nil
+            data[id] = try account.vaultFile(id).load()
+        }
+        return id
+    }
 
     // ------------------------------------------------------------------ sharing (the PC's Members window)
     /// Why the vault cannot be shared now, or "".
@@ -264,6 +276,16 @@ public final class OpenAccount {
     /// After the fingerprint was compared and matched.
     public func share(_ vaultId: String, _ keys: AccountSync.ContactKeys, _ role: String) throws {
         try AccountSync.sharing(account) { try AccountSync.shareVault(account, $0, vaultId, keys, role) }
+    }
+
+    /// "Check the members of this vault": every other member with their fingerprint.
+    public func membersToCheck(_ vaultId: String) throws -> [AccountSync.MemberCheck] {
+        try AccountSync.sharing(account) { try AccountSync.membersToCheck(account, $0, vaultId) }
+    }
+
+    /// The fingerprint matched, and they belong in this vault: they may get its next key.
+    public func confirmMember(_ vaultId: String, _ keys: AccountSync.ContactKeys) throws {
+        try AccountSync.confirmMember(account, vaultId, keys)
     }
 
     /// Members -> Check: the fingerprint matched, so this phone trusts these keys from now on.
@@ -416,11 +438,17 @@ public final class OpenAccount {
         let record = account.vaultRecord(vaultId)
         let role = account.vaultRole(vaultId)
         if record.flag("gone_from_server") {
+            if record.flag("id_taken") {
+                return ("Not on the server: it has another vault with this one's ID. Kept on this phone only, and not synced.", true)
+            }
             return (role != AccountStore.ROLE_OWNER
                     ? "No longer shared with you, or deleted. Kept on this phone only, and no longer synced."
-                    : "Deleted on another device. Kept on this phone only, and no longer synced.", true)
+                    : "Not on the server any more. Kept on this phone only, and no longer synced.", true)
         }
         if account.server == nil { return ("On this phone.", false) }
+        if record.flag("check_members") {
+            return ("Check the members of this vault. It gets its new post-quantum key once you have confirmed everyone.", true)
+        }
         if record.flag("on_server") {
             let others = (record.int("members") ?? 1) - 1
             if role != AccountStore.ROLE_OWNER {
@@ -522,6 +550,8 @@ public final class OpenAccount {
         public internal(set) var vaultList: AccountSync.VaultChanges? = nil
         /// The vaults that got a new, post-quantum key by themselves (owner decision U).
         public internal(set) var upgraded: [String] = []
+        /// The vaults newly marked "Check the members of this vault": no new key by itself before the user did.
+        public internal(set) var toCheck: [String] = []
     }
 
     /// One press of Sync (the PC's account_sync_ui.run_sync): log in once,
@@ -562,7 +592,10 @@ public final class OpenAccount {
                 report.failed.append(.init(id: id, name: try account.vaultFile(id).name, reason: messageOf(e)))
             }
         }
+        func marked() -> [String] { account.vaultIds().filter { account.vaultRecord($0).flag("check_members") } }
+        let before = marked()
         try upgrade(server, report)
+        report.toCheck = try marked().filter { !before.contains($0) }.map { try account.vaultFile($0).name }
         return report
     }
 

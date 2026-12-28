@@ -546,6 +546,11 @@ final class V5Tests: XCTestCase {
         try session(open) { try AccountSync.pqUpgradeDue(open.account, $0, vaultId) }
     }
 
+    /// "Check the members of this vault": every fingerprint matched.
+    private func confirmAll(_ open: OpenAccount, _ vaultId: String) throws {
+        for check in try open.membersToCheck(vaultId) { try open.confirmMember(vaultId, check.keys!) }
+    }
+
     private func upgrade(_ open: OpenAccount) throws -> [String] {
         try session(open) { s in
             try AccountSync.upgradeVaults(open.account, s, open.data.filter { $0.key != open.account.personalId }).map { $0.0 }
@@ -579,6 +584,12 @@ final class V5Tests: XCTestCase {
         XCTAssertEqual(try upgrade(a), [])
         XCTAssertEqual(Set(serverWraps(team).values), ["classic"])
         Lab.pc("sync", ["who": "iv5b16"])                                 // bob's first 5.0 sync
+        // Shared before 5.4: who was let in, with which keys, is not on this phone. Asked once; no new key until then.
+        XCTAssertFalse(try due(a, team))
+        XCTAssertEqual(try upgrade(a), [])
+        XCTAssertTrue(a.account.vaultRecord(team).flag("check_members"))
+        XCTAssertEqual(Set(serverWraps(team).values), ["classic"])
+        try confirmAll(a, team)
         XCTAssertTrue(try due(a, team))
         XCTAssertEqual(try upgrade(a), [team])
         XCTAssertFalse(try due(a, team))
@@ -805,7 +816,11 @@ final class V5Tests: XCTestCase {
             .map { ($0 as! Obj)["by"] as! String }
         XCTAssertEqual(bobsSeals.sorted(), ["iv5a22", "iv5b22"])
 
-        // The phone's next sync upgrades the vault by itself (U), and says so ...
+        // The phone's next sync upgrades the vault by itself (U), once alice said that bob belongs in it, and says so ...
+        let asked = try Lab.sync(a)
+        XCTAssertEqual(asked.upgraded, [])
+        XCTAssertEqual(asked.toCheck, ["Team"])
+        try confirmAll(a, team)
         XCTAssertEqual(try Lab.sync(a).upgraded, ["Team"])
         XCTAssertEqual(serverWraps(team), ["iv5a22": "pq", "iv5b22": "pq"])
         XCTAssertEqual(ac.wrapKind(a.account.vaultRecord(team).text("wrapped_key")!), "pq")

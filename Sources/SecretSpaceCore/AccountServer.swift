@@ -35,35 +35,114 @@ public final class LoginFailed: SyncError, @unchecked Sendable {
 }
 public final class KeyNotTrusted: SyncError, @unchecked Sendable {}
 public final class KeyChanged: SyncError, @unchecked Sendable {}
+/// A new vault key was to go to members this user never gave access to on
+/// this phone, nor confirmed (Account.confirmedMembers). Nothing was changed;
+/// `names` says who, for the user to confirm or remove.
+public final class MembersNotConfirmed: SyncError, @unchecked Sendable {
+    public let names: [String]
+    public init(_ names: [String]) {
+        self.names = names
+        super.init("Check the members of this vault first. Not confirmed on this phone: " + names.joined(separator: ", ") +
+                   ". Nothing was changed.")
+    }
+}
 public final class NeedsNewerApp: SyncError, @unchecked Sendable {}
 
 /// One HTTP exchange, waited for (the core is synchronous, as on the PC and
 /// Android: the app calls it off the main thread).
 enum Http {
+    /// The most this app reads of one reply, so that no server can fill its memory. A vault: what a server takes for
+    /// one (8 MiB) with base64 and JSON around it. Everything else is far smaller.
+    static let MAX_REPLY = 4 * 1024 * 1024
+    static let MAX_VAULT_REPLY = 8 * 1024 * 1024 * 4 / 3 + 64 * 1024
+
+    /// How many bytes the reply to this call may have.
+    static func replyLimit(_ method: String, _ path: String) -> Int {
+        let parts = path.split(separator: "?", omittingEmptySubsequences: false)[0]
+            .split(separator: "/", omittingEmptySubsequences: false)
+        let vaultItself = method == "GET" && parts.count == 4 && parts[1] == "v2" && parts[2] == "vaults" && !parts[3].isEmpty
+        return vaultItself ? MAX_VAULT_REPLY : MAX_REPLY
+    }
+
+    struct TooLarge: Error {}
+
+    /// `session` has a Collector as its delegate. The reply is read piece by piece and never past `limit`.
+    static func send(_ request: URLRequest, session: URLSession, limit: Int = MAX_REPLY) -> (Data, Int, Error?) {
+        guard let collector = session.delegate as? Collector else { return (Data(), 0, URLError(.unknown)) }
+        let task = session.dataTask(with: request)
+        let box = collector.expect(task, limit)
+        task.resume()
+        box.done.wait()
+        return (box.data, box.status, box.tooLarge ? TooLarge() : box.error)
+    }
+}
+
+/// Collects the replies of a URLSession, each up to its limit: what a reply
+/// says about its own length is not believed, and what comes after the limit is
+/// not read. It follows no redirect: the login would go along to wherever a
+/// reply points.
+class Collector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     final class Box: @unchecked Sendable {
+        let limit: Int
+        let done = DispatchSemaphore(value: 0)
         var data = Data()
         var status = 0
         var error: Error?
+        var tooLarge = false
+        init(_ limit: Int) { self.limit = limit }
     }
 
-    static func send(_ request: URLRequest, session: URLSession) -> (Data, Int, Error?) {
-        let box = Box()
-        let done = DispatchSemaphore(value: 0)
-        let task = session.dataTask(with: request) { data, response, error in
-            box.data = data ?? Data()
-            box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            box.error = error
-            done.signal()
+    private let boxesLock = NSLock()
+    private var boxes: [Int: Box] = [:]
+
+    fileprivate func expect(_ task: URLSessionTask, _ limit: Int) -> Box {
+        let box = Box(limit)
+        boxesLock.lock()
+        defer { boxesLock.unlock() }
+        boxes[task.taskIdentifier] = box
+        return box
+    }
+
+    private func box(_ task: URLSessionTask, last: Bool = false) -> Box? {
+        boxesLock.lock()
+        defer { boxesLock.unlock() }
+        return last ? boxes.removeValue(forKey: task.taskIdentifier) : boxes[task.taskIdentifier]
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let box = box(dataTask) else { return completionHandler(.cancel) }
+        box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        box.tooLarge = response.expectedContentLength > Int64(box.limit)
+        completionHandler(box.tooLarge ? .cancel : .allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let box = box(dataTask), !box.tooLarge else { return }
+        if box.data.count + data.count > box.limit {
+            box.tooLarge = true
+            box.data = Data()
+            dataTask.cancel()
+        } else {
+            box.data.append(data)
         }
-        task.resume()
-        done.wait()
-        return (box.data, box.status, box.error)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let box = box(task, last: true) else { return }
+        box.error = error
+        box.done.signal()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
 /// The certificates a private server is trusted by: exactly those in its
 /// certificate file (PEM or DER), never the system's list.
-final class PinnedTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class PinnedTrust: Collector, @unchecked Sendable {
     let certificates: [Data]                 // DER
     private let lock = NSLock()
     private var _rejected: String? = nil
@@ -104,11 +183,6 @@ final class PinnedTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
             }
             return "-----BEGIN CERTIFICATE-----\n" + lines.joined(separator: "\n") + "\n-----END CERTIFICATE-----\n"
         }.joined()
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)                       // never follow a redirect
     }
 
     #if canImport(Security)
@@ -306,6 +380,7 @@ open class AccountServer {
         /// The secure connection was not made, and not because of the certificate.
         case noTls(String)
         case unreachable(String)
+        case tooLarge
         case other(String)
     }
 
@@ -323,14 +398,15 @@ open class AccountServer {
 
     /// URLSession, the pinned certificates checked by its delegate.
     private func send(_ method: String, _ target: URL, _ headers: [(String, String)], _ body: Data?,
-                      _ trust: PinnedTrust?) -> Result<(Int, Data), Failure> {
+                      _ trust: PinnedTrust?, limit: Int) -> Result<(Int, Data), Failure> {
         var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout(for: target))
         request.httpMethod = method
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.httpBody = body
         trust?.rejected = nil
-        let (data, status, error) = Http.send(request, session: session())
+        let (data, status, error) = Http.send(request, session: session(), limit: limit)
         guard let error else { return .success((status, data)) }
+        if error is Http.TooLarge { return .failure(.tooLarge) }
         if let reason = trust?.rejected { return .failure(.certificate(reason)) }
         guard let e = error as? URLError else { return .failure(.other(error.localizedDescription)) }
         let detail = "\(e.localizedDescription) [\(e.code.rawValue)]"
@@ -342,7 +418,7 @@ open class AccountServer {
     #else
     /// libcurl, the pinned certificates as its only CA file.
     private func send(_ method: String, _ target: URL, _ headers: [(String, String)], _ body: Data?,
-                      _ trust: PinnedTrust?) -> Result<(Int, Data), Failure> {
+                      _ trust: PinnedTrust?, limit: Int) -> Result<(Int, Data), Failure> {
         let lines = headers.map { "\($0.0): \($0.1)" }
         let cLines: [UnsafeMutablePointer<CChar>?] = lines.map { strdup($0) }
         defer { cLines.forEach { free($0) } }
@@ -356,12 +432,13 @@ open class AccountServer {
             return payload.withUnsafeBytes { raw in
                 ss_http_request(method, target.absoluteString, hp.baseAddress, Int32(lines.count),
                                 body == nil ? nil : raw.bindMemory(to: UInt8.self).baseAddress, payload.count,
-                                ca, millis, &result)
+                                ca, millis, limit, &result)
             }
         }
         let detail = withUnsafeBytes(of: result.error) { raw in
             String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
+        if result.too_large != 0 { return .failure(.tooLarge) }
         switch code {
         case 0:
             let data = result.body.map { Data(bytes: $0, count: result.body_len) } ?? Data()
@@ -430,7 +507,7 @@ open class AccountServer {
         }
         let status: Int
         let data: Data
-        switch send(method, target, all, payload, trust) {
+        switch send(method, target, all, payload, trust, limit: Http.replyLimit(method, path)) {
         case .success(let answer):
             (status, data) = answer
         case .failure(.certificate(let detail)):
@@ -438,18 +515,24 @@ open class AccountServer {
                             "give this device the server's certificate file.")
         case .failure(.unreachable(let detail)):
             throw ServerUnreachable(url, detail)
+        case .failure(.tooLarge):
+            throw SyncError("The server's answer is far larger than it can be. It was not read, and nothing was changed.")
         case .failure(.noTls(let detail)):
             throw SyncError("No secure connection to the server (\(detail)). Check the address and the port, then try again.")
         case .failure(.other(let detail)):
             throw SyncError("Unexpected reply from the server: \(detail)")
         }
         let text = String(decoding: data, as: UTF8.self)
+        if (300..<400).contains(status) { throw SyncError(Self.REDIRECTED) }      // no SecretSpace server sends one
         if status >= 400 { throw httpError(status, text) }
         guard let reply = try? JSON.parse(text), case .object = reply else {
             throw SyncError("Unexpected reply from the server.")
         }
         return reply
     }
+
+    static let REDIRECTED = "The server sent this app on to another address. SecretSpace does not follow, so that your " +
+        "login goes to no other server. If the server has moved, enter its new address in Settings \u{2192} Sync server."
 
     func httpError(_ status: Int, _ text: String) -> SyncError {
         let message = (try? JSON.parse(text))?.text("error") ?? ""
@@ -569,8 +652,9 @@ open class AccountServer {
     @discardableResult
     public func recover(_ body: JSON) throws -> JSON { try request("POST", "/v2/recovery", body) }
 
-    public func putRecovery(_ sealedRecovery: String) throws {
-        try request("PUT", "/v2/me/recovery", Self.obj(("recovery", sealedRecovery)))
+    /// A new recovery copy with the account's signature on it (a server before 5.4 does not keep the signature).
+    public func putRecovery(_ sealedRecovery: String, _ signature: String) throws {
+        try request("PUT", "/v2/me/recovery", Self.obj(("recovery", sealedRecovery), ("recovery_sig", signature)))
     }
 
     open func publicKeys(_ username: String) throws -> JSON {

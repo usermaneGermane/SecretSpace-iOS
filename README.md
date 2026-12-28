@@ -53,6 +53,61 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 5.4.0: a server that lies gets nothing
+
+The app no longer believes the server where a lie could cost you a vault, a
+key or your recovery phrase.
+
+- **A new vault key goes only to people you confirmed for that vault** on this
+  phone, with the keys seen then. Sharing after comparing the fingerprint
+  confirms; removing takes it away. Being known from another vault is not
+  enough, and nothing the server says about a member changes it. The automatic
+  post-quantum upgrade waits too: the vault then says *Check the members of
+  this vault*, and **Vaults → Check members** shows each one with their
+  fingerprint, to confirm or to remove. A vault shared before 5.4 is checked
+  once.
+- **An answer about someone else is refused** when the app asks for a person's
+  keys.
+- **A vault id is 32 characters `0-9a-f`, exactly**; anything else is skipped
+  with a message. Your Personal vault is never replaced or deleted because of a
+  server.
+- **A vault that is or ever was yours is never deleted by a sync.** When the
+  server does not list it any more, or has another vault with its id, it stays
+  here and a window *Not on the server any more* lets you decide: delete it
+  here, or put it on the server (with a new id where the old one is taken). A
+  vault you were only ever an editor or reader of still goes when you are
+  removed.
+- **An old key never comes back**, also not after the vault was gone: the app
+  keeps a list (hashes, sealed) of the keys each vault has had.
+- **What a sync replaces stays in the entry's history**, so a server handing
+  out an old copy cannot take your newest password away.
+- **The recovery copy is signed** (`recovery_sig`). One with a wrong signature
+  is ignored; one without (an older server) is taken beside the earlier copy,
+  and a recovery tries both.
+- **Replies are read only up to a limit** (4 MiB, a vault about 11 MiB), and a
+  redirect is never followed.
+
+On the phone itself:
+
+- **Export, Save kit and New phrase ask for the master password.** An unlocked
+  phone in someone else's hands is not enough. Face ID does not count here.
+- **An `http://` address of another machine** is asked about before anything is
+  sent, wherever an address is entered.
+- **The automatic lock, the clipboard and the delay after wrong passwords**
+  count on the phone's uptime, not on the time of day, which can be set back or
+  forward in Settings. A restart does not shorten the delay. A file picker or
+  the camera holds off the lock for 2 minutes (or for the time you chose, if
+  that is longer), no more.
+- **No field corrects, suggests or learns** what you type. The recovery words
+  are typed in a secure field, which only Apple's own keyboard serves; they
+  stand below it to be checked, unless you hide them.
+- **The search in AutoFill keeps to the rule of
+  [5.1.9](#new-in-519-nothing-saved-for-https-on-an-http-page)**: on an
+  unencrypted page a login saved for https is not found either, and the window
+  says how to change that.
+
+Works with servers 5.0 and newer; only a 5.4 server keeps `recovery_sig`.
+
 ## New in 5.1.11: one vault with a problem does not stop the others
 
 - **When one vault cannot be synced,** the others are, and the app says which one
@@ -96,8 +151,8 @@ what is filled in, or change the page to collect it. Now:
 - **The port still does not count**, and which host belongs to which entry is
   as in [5.1.8](#new-in-518-sealed-names-and-a-stricter-autofill).
 - **The window says it:** on such a page it shows *This page is not encrypted
-  (http). Logins saved for https are not offered here.* The search in it still
-  finds every entry: what you look for and tap yourself is filled.
+  (http). Logins saved for https are not offered here.* Its search follows the
+  same rule since 5.4.0 (before, it still found every entry).
 
 **What the phone cannot know.** iOS does not always say if a page is
 encrypted. SecretSpace then never takes it for https: the host alone decides,
@@ -391,7 +446,8 @@ too. Once the iPhone has iOS 26, the next sync takes everything.
   the sync.
 - **Your vaults upgrade themselves.** A vault you own whose key is still
   wrapped the classic way for someone gets a new, post-quantum key at your
-  sync by itself, once every member has post-quantum keys: the same as
+  sync by itself, once every member has post-quantum keys (and, since 5.4.0,
+  you confirmed them all for this vault): the same as
   **Change key**, and the sync summary names it (*New post-quantum key
   for: …*). The *Upgrade to post-quantum* card in *Members* is gone.
 - **Signatures are required.** A vault key signed by someone whose

@@ -212,6 +212,21 @@ public enum Entries {
         return normalizeHistory(entry)
     }
 
+    /// `entry` replaces `old` in a sync: keep `old` as an earlier version,
+    /// unless the history has it (an edit made on another device recorded it).
+    /// Not when the history was cleared since: that is somebody's wish.
+    @discardableResult
+    static func keepVersion(_ entry: Obj, _ old: Obj) -> Bool {
+        if Py.less(Py.text(old, "history_cleared_at"), Py.text(entry, "history_cleared_at")) { return false }
+        let was = contentKey(snapshot(old))
+        if Py.same(was, contentKey(snapshot(entry))) ||
+            ((entry["history"] as? PyList)?.objs ?? []).contains(where: { Py.same(contentKey(snapshot($0)), was) }) {
+            return false
+        }
+        addRevision(entry, old, changedFields(old, entry))
+        return true
+    }
+
     /// The union of `target`'s history and the others', in place; the latest clear wins.
     @discardableResult
     public static func mergeHistory(_ target: Obj, _ others: Obj?...) -> Obj {

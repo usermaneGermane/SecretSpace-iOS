@@ -30,6 +30,11 @@ struct RootView: View {
                               dismiss: { model.plainHttpCancel() }) { model.plainHttpContinue() }
             }
         }
+        .overlay {
+            if let gone = model.goneVaults.first, model.question == nil, model.syncTrouble == nil {
+                GoneVaultDialog(model: model, vaultId: gone).id(gone)
+            }
+        }
         .overlay(alignment: .bottom) { Toast(model: model) }
         .overlay { if let question = model.question { ConflictDialog(model: model, question: question) } }
         .overlay { if let detail = model.serverAway { ServerAwayDialog(model: model, detail: detail) } }
@@ -146,6 +151,36 @@ struct SyncTroubleDialog: View {
         } buttons: {
             QuietButton("Close") { model.syncTroubleRead() }
             MainButton("Try again") { model.syncTroubleAgain() }
+        }
+    }
+}
+
+/// A sync found a vault of this account not on the server: delete it here, or put it (back) there.
+struct GoneVaultDialog: View {
+    let model: AppModel
+    let vaultId: String
+    @State private var deleting = false
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let _ = model.version
+        let name = (try? model.open?.account.vaultFile(vaultId).name) ?? ""
+        if deleting {
+            DeleteVaultDialog(model: model, vaultId: vaultId, name: name) { deleting = false }
+        } else {
+            DialogBox(AppModel.goneTitle, dismiss: nil) {
+                Text("“\(name)”").font(Typo.bodyBold).foregroundStyle(look.text)
+                Gap(Sp.xs)
+                Text(model.goneText(vaultId)).font(Typo.body).foregroundStyle(look.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } buttons: {
+                VStack(alignment: .trailing, spacing: Sp.xs) {
+                    MainButton("Put on the server") { model.putVaultBack(vaultId, name) }
+                    QuietButton("Delete here…", danger: true) { deleting = true }
+                    QuietButton("Decide later") { model.goneRead(vaultId) }
+                }
+                .disabled(model.busy != nil)
+            }
         }
     }
 }

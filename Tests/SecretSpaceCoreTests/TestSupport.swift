@@ -112,7 +112,7 @@ enum Lab {
         var request = URLRequest(url: URL(string: s("control") + "/" + action)!, timeoutInterval: 180)
         request.httpMethod = "POST"
         request.httpBody = Data(Py.dumps(body).utf8)
-        let (data, status, error) = Http.send(request, session: URLSession(configuration: .ephemeral))
+        let (data, status, error) = Http.send(request, session: URLSession(configuration: .ephemeral, delegate: Collector(), delegateQueue: nil))
         if let error {
             XCTFail("the PC could not \(action): \(error)", file: file, line: line)
             return Obj()
@@ -147,4 +147,21 @@ enum Lab {
     static func pcVaults(_ who: String) -> Obj { pc("sync", ["who": who])["vaults"] as? Obj ?? Obj() }
 
     static func sitesIn(_ vault: Any?) -> [String] { sites(Entries.accountsOf((vault as? Obj)?["data"] as? Obj ?? Obj())) }
+}
+
+extension Account {
+    /// The vault under another, newer key here than on the server (which is what a server offering an older one looks
+    /// like). Only a higher number would not do: since 5.4 the key itself counts.
+    func holdNewerKey(_ id: String, _ generation: Int) throws {
+        try rekeyVault(id, try wrapForSelf(AccountCrypto.newVaultKey(), try id.fromHex()), generation)
+    }
+
+    /// Back to `key`, as the server has it, as if there had never been another one.
+    func holdKeyAgain(_ id: String, _ key: Data, _ record: JSON) throws {
+        try setInfo("vault_keys_seen", .emptyObject)
+        try rekeyVault(id, try wrapForSelf(key, try id.fromHex()), 1_000)
+        try setInfo("vault_keys_seen", .emptyObject)
+        try markVault(id, ("key_generation", .int(Int64(record.int("key_generation") ?? 0))),
+                      ("wrapped_key", record["wrapped_key"]!))
+    }
 }

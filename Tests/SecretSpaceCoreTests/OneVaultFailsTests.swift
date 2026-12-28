@@ -39,7 +39,8 @@ final class OneVaultFailsTests: XCTestCase {
     func testAKeyThatIsNotTrustedStopsItsVaultOnly() throws {
         let (open, one, two) = try reader("untrusted")
         // This phone holds a newer key than the server offers: a server that lies, or an old backup of it.
-        try open.account.markVault(one, ("key_generation", .int(7)))
+        let key = try open.account.vaultFile(one).vaultKey, record = open.account.vaultRecord(one)
+        try open.account.holdNewerKey(one, 7)
         let server = try Failing()
         let report = try open.sync(server: server) { _, _ in nil }
         XCTAssertEqual(report.failed.map { $0.id }, [one])
@@ -57,7 +58,7 @@ final class OneVaultFailsTests: XCTestCase {
         assertThrows(KeyNotTrusted.self) { try AccountSync.reconcileVaults(open.account, session) }
 
         // the reason gone: the next sync takes it along
-        try open.account.markVault(one, ("key_generation", .int(0)))
+        try open.account.holdKeyAgain(one, key, record)
         XCTAssertTrue(try Lab.sync(open).failed.isEmpty)
         XCTAssertTrue(onServer("untrusted", "One untrusted"))
     }

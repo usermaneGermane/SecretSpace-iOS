@@ -148,9 +148,12 @@ public enum Merge {
             merged.append(entry)
         }
 
-        func joined(_ chosen: Obj, _ l: Obj, _ r: Obj) -> Obj {
+        // `replaced`: the version of this phone that gives way. It goes into the history: a server that hands out
+        // an old copy of the vault must not take the newest password away.
+        func joined(_ chosen: Obj, _ l: Obj, _ r: Obj, replaced: Obj? = nil) -> Obj {
             let out = chosen.copy()
             Entries.mergeHistory(out, l, r)
+            if let replaced { Entries.keepVersion(out, replaced) }
             let signature = Entries.historySignature(out)
             if signature != Entries.historySignature(l) { bump("history_in") }
             if signature != Entries.historySignature(r) { bump("history_out") }
@@ -196,7 +199,7 @@ public enum Merge {
             } else if b == nil {
                 conflicts.append(Conflict(id, nil, l, r, "edit"))
             } else if same(l, b!) {
-                takeRemote(joined(r, l, r), l)
+                takeRemote(joined(r, l, r, replaced: l), l)
             } else if same(r, b!) {
                 keepLocal(joined(l, l, r))
             } else {

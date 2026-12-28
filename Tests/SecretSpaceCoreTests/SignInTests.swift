@@ -81,7 +81,7 @@ final class SignInTests: XCTestCase {
         try reconcile()                                     // as it is: nothing to say
 
         // This phone holds generation 5; the server's 0 can only be a lie or an old backup.
-        try account.markVault(team, ("key_generation", .int(5)))
+        try account.holdNewerKey(team, 5)
         let older = assertThrows(KeyNotTrusted.self) { try reconcile() }
         XCTAssertTrue(older?.message.contains("older key") ?? false)
 

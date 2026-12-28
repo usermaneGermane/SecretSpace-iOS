@@ -254,11 +254,26 @@ public enum AccountSync {
         public var fingerprintV2: Bool { mlkemPublic != nil && mldsaPublic != nil }
     }
 
-    /// Another account's keys from the server, set against what this device saw before.
+    /// The name in a reply, as the server spells it: it must be the one asked for, in any letter case (as the server
+    /// compares names).
+    static func sameName(_ asked: String, _ reply: JSON) throws -> String {
+        let given = reply.text("username") ?? ""
+        if given.isEmpty { return asked }
+        if given.lowercased() != asked.lowercased() {
+            throw SyncError("The server was asked for \u{201C}\(asked)\u{201D} and answered about " +
+                            "\u{201C}\(given.prefix(64))\u{201D}. Nothing was changed. Do not trust this server with " +
+                            "shared vaults.")
+        }
+        return given
+    }
+
+    /// Another account's keys from the server, set against what this device
+    /// saw before. The reply must be about the name asked for: a server that
+    /// answers "bob" with "bob2" and her keys would otherwise get past the keys
+    /// remembered for bob. Nothing is remembered here; `trustContact` does that.
     public static func lookupContact(_ account: Account, _ server: AccountServer, _ username: String) throws -> ContactKeys {
         let reply = try server.publicKeys(username)
-        let given = reply.text("username") ?? ""
-        let name = given.isEmpty ? username : given
+        let name = try sameName(username, reply)
         let pub = try? AccountCrypto.unb64(reply.text("public_key"), "key")
         let signing = try? AccountCrypto.unb64(reply.text("signing_key") ?? "", "key")
         guard let pub, let signing, pub.count == 32 else { throw SyncError("The server sent keys this version cannot use.") }
@@ -266,7 +281,7 @@ public enum AccountSync {
             throw SyncError("\u{201C}\(name)\u{201D} has not used a SecretSpace version that can share vaults yet. Ask " +
                             "them to update and sync once.")
         }
-        if name == account.username { throw SyncError("That is your own account.") }
+        if name.lowercased() == account.username.lowercased() { throw SyncError("That is your own account.") }
         // Post-quantum keys (DESIGN-PQC.md §3): taken only when both signatures hold -- Ed25519 by the signing
         // key above, ML-DSA by the new key itself. A bad signature means no PQ keys, never trusted ones. An
         // iPhone before iOS 26 cannot check them, and so takes none.
@@ -284,7 +299,7 @@ public enum AccountSync {
         }
         var status = "new"
         var verified = false
-        if let seen = account.contact(name) {
+        if let seen = account.contact(username) {
             var same = seen.publicKey == pub && seen.signingKey == signing
             // PQ keys are set once: different ones, or none where there were some, is a change like the other
             // keys. (Some where there were none is the account turning post-quantum on.)
@@ -312,6 +327,67 @@ public enum AccountSync {
         guard let seen = account.contact(keys.username) else { return }
         if keys.status == "known" && keys.mlkemPublic != nil && seen.mlkemPublic == nil {
             try trustContact(account, keys, seen.verified)
+        }
+    }
+
+    // ------------------------------------------------------------------ who may get a vault's key
+    // The server keeps the list of a vault's members, so it can add anybody to
+    // it. A new key therefore goes only to the members this user gave access to
+    // or confirmed FOR THAT VAULT on this phone (Account.confirmedMembers), with
+    // the keys seen then. Being a known contact, or a member of another vault,
+    // is not enough, and nothing the server says about a member (role, wrap,
+    // format) changes that.
+
+    /// The names in a /members reply, each once.
+    static func memberNames(_ listing: JSON) -> [String] {
+        var names: [String] = []
+        for m in listing["members"]?.arrayValue ?? [] {
+            if let name = m.text("username"), !name.isEmpty, !names.contains(name) { names.append(name) }
+        }
+        return names
+    }
+
+    /// May the account behind `keys` get this vault's key: confirmed for it, and still with the keys seen then?
+    public static func isConfirmed(_ account: Account, _ vaultId: String, _ keys: ContactKeys) -> Bool {
+        keys.status == "known" && account.memberConfirmed(vaultId, keys.username)
+    }
+
+    /// The user compared the fingerprint of `keys` and says this person belongs in this vault.
+    public static func confirmMember(_ account: Account, _ vaultId: String, _ keys: ContactKeys) throws {
+        if !keys.fingerprintV2 { throw SyncError(noPqKeys(keys.username)) }
+        try trustContact(account, keys, true)
+        try account.confirmMember(vaultId, keys.username, keys.fingerprint)
+    }
+
+    /// Another member of a vault, for "Check the members of this vault".
+    public struct MemberCheck {
+        public let username: String
+        public let role: String
+        public let keys: ContactKeys?
+        /// Why there are no `keys`, or "".
+        public let problem: String
+        public let confirmed: Bool
+
+        public init(username: String, role: String, keys: ContactKeys?, problem: String, confirmed: Bool) {
+            self.username = username; self.role = role; self.keys = keys; self.problem = problem; self.confirmed = confirmed
+        }
+    }
+
+    /// Every other member of a vault as the server lists them, with their keys looked up.
+    public static func membersToCheck(_ account: Account, _ server: AccountServer, _ vaultId: String) throws -> [MemberCheck] {
+        let listing = try server.members(vaultId)
+        return try memberNames(listing).filter { $0 != account.username }.map { name in
+            let role = (listing["members"]?.arrayValue ?? []).first { $0.text("username") == name }?.text("role") ?? ""
+            do {
+                let keys = try lookupContact(account, server, name)
+                if !keys.fingerprintV2 {
+                    return MemberCheck(username: name, role: role, keys: nil, problem: noPqKeys(name), confirmed: false)
+                }
+                return MemberCheck(username: name, role: role, keys: keys, problem: "",
+                                   confirmed: isConfirmed(account, vaultId, keys))
+            } catch let e as SyncError where !e.endsSync {
+                return MemberCheck(username: name, role: role, keys: nil, problem: messageOf(e), confirmed: false)
+            }
         }
     }
 
@@ -393,36 +469,55 @@ public enum AccountSync {
         return record.obj("wrap_kinds")?.text(member) ?? ""
     }
 
+    /// What `upgradeState` says about a vault: a new key by itself is not needed, or not possible yet; the user has
+    /// to check the members first; now.
+    public enum UpgradeState { case no, check, now }
+
     /// Owner decision U (DESIGN-PQC.md §14 item 5): does this vault get a new,
     /// post-quantum key at this sync? It is one this account owns (not the
     /// personal one, whose key lives in the keyset), on the server, whose
     /// copies are not all "pq" as the server lists them ("wrap"), and every
     /// member -- this account included -- has checked PQ keys and an account
-    /// in the current format. A member whose keys changed since this phone
-    /// last saw them stops it (no new key goes to keys that are not the ones
-    /// seen). Never before iOS 26.
-    public static func pqUpgradeDue(_ account: Account, _ server: AccountServer, _ vaultId: String) throws -> Bool {
+    /// in the current format. Never before iOS 26.
+    ///
+    /// Nobody is asked about a key change that happens by itself, so it needs
+    /// every other member to be confirmed for this vault on this phone
+    /// (`isConfirmed`), or it does not happen: `.check`.
+    public static func upgradeState(_ account: Account, _ server: AccountServer, _ vaultId: String) throws -> UpgradeState {
         let record = account.vaultRecord(vaultId)
         if vaultId == account.personalId || account.vaultRole(vaultId) != AccountStore.ROLE_OWNER ||
             !record.flag("on_server") || record.flag("gone_from_server") || !account.pqReady {
-            return false
+            return .no
         }
         let listing = try server.membersOnce(vaultId)
         let listed = (listing["members"]?.arrayValue ?? []).filter { if case .object = $0 { return true }; return false }
-        if listed.isEmpty || !membersConverted(listing) { return false }
-        if listed.allSatisfy({ wrapKindOf(account, vaultId, $0.text("username") ?? "", listed: $0) == "pq" }) { return false }
-        for m in listed {
-            let name = m.text("username") ?? ""
-            if name == account.username { continue }
+        if listed.isEmpty || !membersConverted(listing) { return .no }
+        if listed.allSatisfy({ wrapKindOf(account, vaultId, $0.text("username") ?? "", listed: $0) == "pq" }) { return .no }
+        var state = UpgradeState.now
+        for name in memberNames(listing) where name != account.username {
             let keys: ContactKeys
             do {
                 keys = try lookupContact(account, server, name)
             } catch is SyncError {
-                return false
+                return .no
             }
-            if keys.status == "changed" || keys.mlkemPublic == nil { return false }
+            if keys.mlkemPublic == nil { return .no }
+            if !isConfirmed(account, vaultId, keys) { state = .check }
         }
-        return true
+        return state
+    }
+
+    public static func pqUpgradeDue(_ account: Account, _ server: AccountServer, _ vaultId: String) throws -> Bool {
+        try upgradeState(account, server, vaultId) == .now
+    }
+
+    /// `upgradeState`, and the mark "Check the members of this vault" on the vault while that is what it waits for.
+    private static func newKeyByItself(_ account: Account, _ server: AccountServer, _ vaultId: String) throws -> Bool {
+        let state = try upgradeState(account, server, vaultId)
+        if account.vaultRecord(vaultId).flag("check_members") != (state == .check) {
+            try account.markVault(vaultId, ("check_members", .bool(state == .check)))
+        }
+        return state == .now
     }
 
     /// Owner decision U: at sync, every vault this account owns whose key is
@@ -435,14 +530,15 @@ public enum AccountSync {
     /// afterwards)] for the vaults upgraded. A vault that cannot be upgraded
     /// yet (a member without PQ keys, a sync decision pending, a key changed
     /// on another device meanwhile) is left for a later sync; nothing here is
-    /// an error the user must act on.
+    /// an error the user must act on. One with a member who is not confirmed
+    /// here is marked for the user (`check_members`).
     public static func upgradeVaults(_ account: Account, _ server: AccountServer,
                                      _ local: [String: Obj]) throws -> [(String, Obj)] {
         var done: [(String, Obj)] = []
         for vaultId in account.vaultIds() {
             guard vaultId != account.personalId, let data = local[vaultId] else { continue }
             do {
-                if try !pqUpgradeDue(account, server, vaultId) { continue }
+                if try !newKeyByItself(account, server, vaultId) { continue }
                 done.append((vaultId, try changeKey(account, server, vaultId, data)))
             } catch is SyncError {
                 continue
@@ -537,6 +633,7 @@ public enum AccountSync {
                     ("login_key", .string(AccountCrypto.b64(login))),
                     ("keyset", .string(files["keyset"]!)),
                     ("recovery", .string(files["recovery"]!)),
+                ] + (files["recovery_sig"]!.isEmpty ? [] : [("recovery_sig", .string(files["recovery_sig"]!))]) + [
                     ("public_key", .string(AccountCrypto.b64(try AccountCrypto.publicKeyOf(account.keyset)))),
                     ("signing_key", .string(try account.signingKey)),
                     ("recovery_proof", .string(AccountCrypto.b64(try AccountCrypto.recoveryProof(account.keyset)))),
@@ -560,6 +657,7 @@ public enum AccountSync {
     public final class VaultChanges {
         public internal(set) var added: [String] = []
         public internal(set) var uploaded: [String] = []
+        /// Not on the server (any more), kept here.
         public internal(set) var gone: [String] = []
         /// Someone else's vaults, no longer this account's: deleted here.
         public internal(set) var removed: [String] = []
@@ -586,19 +684,56 @@ public enum AccountSync {
     /// One vault a sync left alone because of an error of its own.
     public struct VaultFailure {
         public let id: String
-        /// Empty for a new one whose key was refused: its name is sealed.
+        /// Empty for a new one whose key was refused: its name is sealed. (`id` is empty too for one whose id is none.)
         public let name: String
         public let reason: String
     }
 
     static func positive(_ n: Int?) -> Int? { n.flatMap { $0 > 0 ? $0 : nil } }
 
+    /// The further vaults in a /v2/me reply, in its order, and how many were
+    /// left out for an id that is not written as one. An id names files on this
+    /// phone and is compared as text, so "AB..." must never pass for "ab...".
+    static func vaultsListed(_ account: Account, _ me: JSON) -> (order: [String], vaults: [String: JSON], bad: Int) {
+        var order: [String] = [], vaults: [String: JSON] = [:], bad = 0
+        for there in me["vaults"]?.arrayValue ?? [] {
+            guard let id = there.text("id"), AccountStore.validVaultId(id) else { bad += 1; continue }
+            if id == account.personalId || there.text("kind") == "personal" { continue }
+            if vaults[id] == nil { order.append(id) }
+            vaults[id] = there
+        }
+        return (order, vaults, bad)
+    }
+
+    /// Is this wrapped key the very vault key this phone holds?
+    private static func isKeyHeld(_ account: Account, _ file: VaultFile, _ wrapped: String) -> Bool {
+        (try? AccountCrypto.unwrapKey(account.keyset, wrapped: wrapped, vaultId: file.id, member: account.username)) == file.vaultKey
+    }
+
+    /// An older key can only come back from a server that lies (or a restored
+    /// backup): the people removed since could read again.
+    private static func oldKeyOffered(_ name: String) -> KeyNotTrusted {
+        KeyNotTrusted("The server offers an older key for the vault \u{201C}\(name)\u{201D} than this phone has seen. " +
+                      "Nothing was changed, and nothing of this vault was sent.")
+    }
+
+    /// This account's vault is not on its server: it stays on this phone, out
+    /// of the sync, until the user deletes it or puts it (back) on the server.
+    /// It is theirs now, whatever role the server gave last. `idTaken`: the
+    /// server has another vault with its id (putVaultBack).
+    private static func keepHere(_ account: Account, _ vaultId: String, idTaken: Bool = false) throws {
+        try account.markVault(vaultId, ("on_server", .bool(true)), ("gone_from_server", .bool(true)),
+                              ("id_taken", .bool(idTaken)), ("role", .string(AccountStore.ROLE_OWNER)),
+                              ("confirmed_members", .emptyObject), ("check_members", .bool(false)))
+    }
+
     /// Make the list of vaults the same on this device and on the server
-    /// (`server` logged in); contents are synced afterwards. A vault of
-    /// this account's (an owner) gone from the server is kept here, marked:
-    /// deleting someone's entries is their decision, not a sync's. Someone
-    /// else's vault gone from the list (this account was removed, or the
-    /// owner deleted it) is deleted here too.
+    /// (`server` logged in); contents are synced afterwards. A vault of this
+    /// account's (it is or ever was an owner) that is not on the server any
+    /// more, or that the server does not take because it has another one with
+    /// that id, is kept here, marked: deleting someone's entries is their
+    /// decision, not a sync's. Someone else's vault (this account was only ever
+    /// an editor or reader) gone from the list is deleted here too.
     /// `keepGoing` (a sync): an error of one vault goes to `failed` and the
     /// other vaults go on; without it, it is thrown.
     @discardableResult
@@ -607,15 +742,7 @@ public enum AccountSync {
         let changes = VaultChanges()
         let extraHere = account.vaultIds().filter { $0 != account.personalId }
         let me = try server.me()
-        var listedOrder: [String] = []
-        var listed: [String: JSON] = [:]
-        for o in me["vaults"]?.arrayValue ?? [] {
-            guard case .object = o, let id = o.text("id") else { continue }
-            if o.text("kind") != "personal" && id != account.personalId {
-                if listed[id] == nil { listedOrder.append(id) }
-                listed[id] = o
-            }
-        }
+        let (listedOrder, listed, badIds) = vaultsListed(account, me)
         if try !server.hasVaults() || !server.hasSignedKeys() {
             changes.serverTooOld = !extraHere.isEmpty
             return changes
@@ -632,25 +759,28 @@ public enum AccountSync {
         // Before iOS 26 (owner decision I) the vaults other than the personal one are left as they are: their keys
         // are post-quantum on a 5.0 server. Said in the summary, not an error.
         let pqHere = AccountCrypto.pqAvailable
-        if let sealed = me.text("recovery"), !sealed.isEmpty, sealed != (try account.sealedFiles())["recovery"] {
-            try account.setRecovery(sealed)
+        // A new phrase may have been made on another device: this one takes the copy that goes with it.
+        try account.takeRecovery(me.text("recovery"), me.text("recovery_sig"))
+        for _ in 0..<badIds {
+            changes.failed.append(VaultFailure(id: "", name: "", reason: "the server gives it an id that is not a vault's"))
         }
 
         func settle(_ vaultId: String) throws {
             var record = account.vaultRecord(vaultId)
             var file = try account.vaultFile(vaultId)
-            guard let there = listed[vaultId] else {
-                if record.flag("on_server") && account.vaultRole(vaultId) != AccountStore.ROLE_OWNER {
+            var offered = listed[vaultId]
+            if offered == nil {
+                if record.flag("on_server") && !account.wasOwner(vaultId) {
                     // Someone else's vault, no longer listed for this account: it was removed from it, or an owner
                     // deleted the vault. Its copy goes from this phone too (owner, 2026-11-28; the PC does the same).
-                    // An owner's copy is kept below, so a server that lost a vault cannot take it from everyone.
+                    // The copy of whoever ever owned it is kept below, whatever role the server says they have now.
                     try account.deleteVault(vaultId)
                     changes.removed.append(file.name)
                     return
                 }
                 if record.flag("on_server") {
                     if !record.flag("gone_from_server") {
-                        try account.markVault(vaultId, ("gone_from_server", .bool(true)))
+                        try keepHere(account, vaultId)
                         changes.gone.append(file.name)
                     }
                     return
@@ -666,46 +796,57 @@ public enum AccountSync {
                                            try signKey(account, vaultId, file.generation, account.username, wrapped),
                                            try signKeyPq(account, server, vaultId, file.generation, account.username,
                                                          wrapped))
-                } catch is Conflict409 {
-                    // The server still has this vault, but not for this account: it was removed from it and its
-                    // copy was put back (as SecretSpace before 0.13 allowed). A vault deleted on the server frees
-                    // its id, so this is no owner's lost vault. It goes, as a removed member's copy does (owner,
-                    // 2026-11-29: it blocked every Sync with "already has another vault").
-                    try account.deleteVault(vaultId)
-                    changes.removed.append(file.name)
+                    try account.markVault(vaultId, ("on_server", .bool(true)), ("gone_from_server", .bool(false)),
+                                          ("key_signer", .string(account.username)),
+                                          ("wrap_kinds", .object([(account.username, .string(AccountCrypto.wrapKind(wrapped)))])))
+                    changes.uploaded.append(file.name)
                     return
+                } catch is Conflict409 {
+                    // The server has a vault with this id. Another device of this account may have put it there a
+                    // moment ago: then it is listed by now, and this goes on as with any vault on both sides.
+                    offered = vaultsListed(account, try server.me()).vaults[vaultId]
+                    if offered == nil {
+                        // Not for this account. Only the server says so, so the copy here is kept and the user told;
+                        // it does not stop the sync.
+                        try keepHere(account, vaultId, idTaken: true)
+                        changes.gone.append(file.name)
+                        return
+                    }
                 }
-                try account.markVault(vaultId, ("on_server", .bool(true)), ("gone_from_server", .bool(false)),
-                                      ("key_signer", .string(account.username)),
-                                      ("wrap_kinds", .object([(account.username, .string(AccountCrypto.wrapKind(wrapped)))])))
-                changes.uploaded.append(file.name)
-                return
             }
+            let there = offered!
             if !pqHere {
                 changes.needIos26.append(file.name)
                 return
             }
             if !record.flag("on_server") || record.flag("gone_from_server") {
-                try account.markVault(vaultId, ("on_server", .bool(true)), ("gone_from_server", .bool(false)))
+                try account.markVault(vaultId, ("on_server", .bool(true)), ("gone_from_server", .bool(false)),
+                                      ("id_taken", .bool(false)))
             }
             let generation = there.int("key_generation") ?? 0
             let held = record.int("key_generation") ?? 0
-            if generation < held {
-                throw KeyNotTrusted("The server offers an older key for the vault \u{201C}\(file.name)\u{201D} than this " +
-                                    "phone holds. Nothing was changed, and nothing of this vault was sent.")
-            }
-            if generation > held {
+            let sameKey = isKeyHeld(account, file, there.text("wrapped_key") ?? "")
+            if generation < held && !sameKey { throw oldKeyOffered(file.name) }
+            if generation != held {
+                // (A lower generation with the key held here: the vault was deleted and put on the server again, which
+                // starts at 0.)
                 let signer = try checkKey(account, server, there, file.name, heldFrom: record.text("key_signer") ?? "",
                                           ownPqKnown: ownPqKnown)
                 do {
                     try account.rekeyVault(vaultId, there.text("wrapped_key") ?? "", generation)
+                } catch is OldKey {
+                    throw oldKeyOffered(file.name)
                 } catch let e where e is CryptoError || e is ValueError {
                     throw SyncError("The new key of \u{201C}\(file.name)\u{201D} cannot be opened by this account " +
                                     "(\(messageOf(e))). Nothing was changed.")
                 }
                 try account.markVault(vaultId, ("key_signer", .string(signer)))
-                changes.rekeyed.append(file.name)
+                if !sameKey { changes.rekeyed.append(file.name) }
                 file = try account.vaultFile(vaultId)
+            } else if sameKey && (there.text("wrapped_key") ?? "") != (record.text("wrapped_key") ?? "") {
+                // The same key, wrapped again (another device put the vault on this server, or another member shared
+                // it): nothing changes with it.
+                try account.markVault(vaultId, ("wrapped_key", .string(there.text("wrapped_key")!)))
             } else if (there.text("wrapped_key") ?? "") != (record.text("wrapped_key") ?? "") {
                 throw KeyNotTrusted("The server's key for the vault \u{201C}\(file.name)\u{201D} is not the one this phone " +
                                     "holds, though the vault's key was not changed. Nothing was changed, and nothing of " +
@@ -730,6 +871,10 @@ public enum AccountSync {
             let count = positive(there.int("members")) ?? 1
             if count != (positive(record.int("members")) ?? 1) {
                 try account.markVault(vaultId, ("members", .int(Int64(count))))
+            }
+            if !account.confirmedMembers(vaultId).isEmpty {
+                // Whoever left is asked about again should they come back.
+                try account.keepConfirmed(vaultId, count > 1 ? memberNames(try server.membersOnce(vaultId)) : [])
             }
             record = account.vaultRecord(vaultId)
             if record.flag("rename_pending") && role != AccountStore.ROLE_OWNER {
@@ -766,6 +911,8 @@ public enum AccountSync {
                                               role: there.text("role") ?? AccountStore.ROLE_OWNER,
                                               keyGeneration: there.int("key_generation") ?? 0,
                                               members: there.int("members") ?? 1)
+            } catch is OldKey {
+                throw oldKeyOffered("(new on the server)")
             } catch let e where e is CryptoError || e is ValueError {
                 throw SyncError("The server lists a vault this account cannot open (\(messageOf(e))). Nothing was changed.")
             }
@@ -804,14 +951,19 @@ public enum AccountSync {
         try account.deleteVault(vaultId)
     }
 
-    /// A vault deleted on the server and kept here goes onto the server again
-    /// with the next sync, as this account's own with a first key (the PC's
-    /// put_vault_back).
-    public static func putVaultBack(_ account: Account, _ vaultId: String) throws {
+    /// A vault that is not on the server and was kept here goes onto it
+    /// (again) with the next sync, as this account's own with a first key (the
+    /// PC's put_vault_back). Returns its id: a new one when the server has
+    /// another vault under the old one.
+    @discardableResult
+    public static func putVaultBack(_ account: Account, _ vaultId: String) throws -> String {
+        if account.vaultRecord(vaultId).flag("id_taken") { return try account.renewVault(vaultId).hex }
         try account.markVault(vaultId, ("on_server", .bool(false)), ("gone_from_server", .bool(false)),
                               ("role", .string(AccountStore.ROLE_OWNER)), ("key_generation", .int(0)),
-                              ("members", .int(1)), ("key_signer", .string(account.username)))
+                              ("members", .int(1)), ("key_signer", .string(account.username)),
+                              ("confirmed_members", .emptyObject), ("check_members", .bool(false)))
         try account.vaultFile(vaultId).basePath.delete()      // agreed with a vault that is gone
+        return vaultId
     }
 
     /// A new master password. On a server, the server learns it first: if it
@@ -831,8 +983,8 @@ public enum AccountSync {
 
     /// Right after every unlock, whatever "Sync when I unlock" says (owner,
     /// 2026-11-30; the PC's check_membership): is this account still a member
-    /// of each shared vault? A vault of someone else's (this account is an
-    /// editor or reader) that the server no longer lists for it -- it was
+    /// of each shared vault? A vault of someone else's (this account was never
+    /// its owner) that the server no longer lists for it -- it was
     /// removed, or the owner deleted the vault -- is deleted here, as the next
     /// sync would. Nothing else is changed and nothing is sent: entries, names
     /// and keys wait for a sync.
@@ -847,13 +999,13 @@ public enum AccountSync {
         do {
             defer { server.logout() }
             if try !server.hasVaults() || !server.hasSignedKeys() { return [] }
-            listed = Set((try server.me()["vaults"]?.arrayValue ?? []).compactMap { $0.text("id") })
+            listed = Set(vaultsListed(account, try server.me()).order)
         }
         var removed: [String] = []
         for vaultId in account.vaultIds() {
             if vaultId == account.personalId || listed.contains(vaultId) { continue }
             // made here, or an owner's: the sync decides
-            if !account.vaultRecord(vaultId).flag("on_server") || account.vaultRole(vaultId) == AccountStore.ROLE_OWNER {
+            if !account.vaultRecord(vaultId).flag("on_server") || account.wasOwner(vaultId) {
                 continue
             }
             let name = try account.vaultFile(vaultId).name
@@ -898,7 +1050,7 @@ public enum AccountSync {
         try server.putMember(vaultId, keys.username, role, wrappedKey: wrapped,
                              keySig: try signKey(account, vaultId, file.generation, keys.username, wrapped),
                              keySigPq: try signKeyPq(account, server, vaultId, file.generation, keys.username, wrapped))
-        try trustContact(account, keys, true)
+        try confirmMember(account, vaultId, keys)
         try noteWrapKinds(account, vaultId, [(keys.username, AccountCrypto.wrapKind(wrapped))])
         let count = try server.members(vaultId)["members"]?.arrayValue?.count ?? 1
         try account.markVault(vaultId, ("members", .int(Int64(max(1, count)))))
@@ -911,17 +1063,20 @@ public enum AccountSync {
         public let addedAt: String
         public let me: Bool
         public let verified: Bool
+        /// They may get this vault's next key (Account.confirmedMembers).
+        public let confirmed: Bool
         /// How their copy of the vault key is wrapped: "pq", "classic" or "" (not known).
         public let wrap: String
 
         public init(username: String, role: String, addedBy: String, addedAt: String, me: Bool, verified: Bool,
-                    wrap: String = "") {
+                    confirmed: Bool = false, wrap: String = "") {
             self.username = username
             self.role = role
             self.addedBy = addedBy
             self.addedAt = addedAt
             self.me = me
             self.verified = verified
+            self.confirmed = confirmed
             self.wrap = wrap
         }
     }
@@ -934,9 +1089,11 @@ public enum AccountSync {
             return Member(username: name, role: m.text("role") ?? "", addedBy: m.text("added_by") ?? "",
                           addedAt: m.text("added_at") ?? "", me: name == account.username,
                           verified: account.contact(name)?.verified == true,
+                          confirmed: account.memberConfirmed(vaultId, name),
                           wrap: wrapKindOf(account, vaultId, name, listed: m))
         }
         try account.markVault(vaultId, ("members", .int(Int64(max(1, found.count)))))
+        try account.keepConfirmed(vaultId, found.map { $0.username })
         return found
     }
 
@@ -955,6 +1112,10 @@ public enum AccountSync {
     /// everybody agrees on; a sync that needs the user's decision stops this
     /// with nothing changed. Returns the vault's data as it now is here
     /// (the PC's account_sync.change_key).
+    ///
+    /// The new key goes only to members confirmed for this vault on this phone
+    /// (`isConfirmed`); with anyone else staying it is not made at all:
+    /// MembersNotConfirmed, or KeyChanged for keys other than the ones seen.
     @discardableResult
     public static func changeKey(_ account: Account, _ server: AccountServer, _ vaultId: String, _ local: Obj,
                                  remove: [String] = []) throws -> Obj {
@@ -974,7 +1135,10 @@ public enum AccountSync {
         if (listing.int("key_generation") ?? 0) != file.generation {
             throw SyncError("This vault's key was changed on another device. Press Sync first, then try again.")
         }
-        let names = (listing["members"]?.arrayValue ?? []).compactMap { $0.text("username") }
+        let names = memberNames(listing)
+        if !names.contains(account.username) || remove.contains(account.username) {
+            throw SyncError("The server does not list this account as a member of the vault. Nothing was changed.")
+        }
         let missing = remove.filter { !names.contains($0) }
         if !missing.isEmpty { throw SyncError("Not a member any more: " + missing.joined(separator: ", ") + ".") }
         let staying = names.filter { !remove.contains($0) }
@@ -985,24 +1149,24 @@ public enum AccountSync {
                             "Nothing was changed.")
         }
         let fmt = AccountCrypto.NOW
+        var found: [String: ContactKeys] = [:]
+        var unconfirmed: [String] = []
+        for name in staying where name != account.username {
+            let keys = try lookupContact(account, server, name)
+            if keys.status == "changed" {
+                throw KeyChanged("The server now gives different keys for \u{201C}\(name)\u{201D} than this phone has " +
+                                 "seen before. Nothing was changed. Check with \(name) (Members \u{2192} Check), or " +
+                                 "remove them too.")
+            }
+            if keys.mlkemPublic == nil { throw SyncError(noPqKeys(name)) }
+            if !isConfirmed(account, vaultId, keys) { unconfirmed.append(name) }
+            found[name] = keys
+        }
+        if !unconfirmed.isEmpty { throw MembersNotConfirmed(unconfirmed) }
         let newKey = AccountCrypto.newVaultKey()
         let generation = file.generation + 1
-        var wrapped: [(String, String)] = []
-        for name in staying {
-            var keys: ContactKeys? = nil
-            if name != account.username {
-                let found = try lookupContact(account, server, name)
-                keys = found
-                if found.status == "changed" {
-                    throw KeyChanged("The server now gives different keys for \u{201C}\(name)\u{201D} than this phone has " +
-                                     "seen before. Nothing was changed. Check with \(name) (Members \u{2192} Check), or " +
-                                     "remove them too.")
-                }
-                if found.status == "new" { try trustContact(account, found, false) } else { try notePqKeys(account, found) }
-            }
-            // Only hybrid (5.0); a member without PQ keys stops it here.
-            wrapped.append((name, try wrap(account, newKey, file.id, fmt, name, keys)))
-        }
+        // Only hybrid (5.0).
+        let wrapped = try staying.map { ($0, try wrap(account, newKey, file.id, fmt, $0, found[$0])) }
         let sigs = try wrapped.map { ($0.0, JSON.string(try signKey(account, vaultId, generation, $0.0, $0.1))) }
         var fields: [(String, JSON)] = [
             ("generation", .int(Int64(generation))),
@@ -1027,7 +1191,8 @@ public enum AccountSync {
         try account.markVault(vaultId, ("key_signer", .string(account.username)))
         try noteWrapKinds(account, vaultId, wrapped.map { ($0.0, AccountCrypto.wrapKind($0.1)) }, replace: true)
         try account.vaultFile(vaultId).saveBase(merged, baseOrigin(server.url, view.int("revision") ?? (sync.revision + 1)))
-        try account.markVault(vaultId, ("members", .int(Int64(staying.count))))
+        try account.markVault(vaultId, ("members", .int(Int64(staying.count))), ("check_members", .bool(false)))
+        try account.keepConfirmed(vaultId, staying)
         return merged
     }
 
@@ -1077,8 +1242,7 @@ public enum AccountSync {
         let server = try AccountServer(url, caFile: caFile)
         try server.checkApi()
         let pre = try server.prelogin(username)
-        let given = pre.text("username") ?? ""
-        let name = given.isEmpty ? username : given
+        let name = try sameName(username, pre)
 
         let secret: Data
         if let text = secretKeyText, !Py.strip(text).isEmpty {
