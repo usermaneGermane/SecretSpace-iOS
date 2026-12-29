@@ -53,6 +53,60 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 6.0.0: a login for one server only
+
+**Update the server and every device.** SecretSpace 6.0 syncs only with
+SecretSpace Server 6.0 or newer, and that server takes only apps from 6.0 on.
+Until both are updated a sync says so and changes nothing. Your vaults open as
+always.
+
+- **A login is now good for one server only.** The app signs which server it
+  is really connected to, and the server checks that. What this app sends to
+  one server is of no use at another.
+- **A new master password and a recovery are signed too**, by your account's
+  own key, which only your devices have.
+- **Your account moves by itself** at the first sync with 6.0. There is
+  nothing to type and nothing to choose. The other devices need no new
+  sign-in.
+- **SecretSpace does not go back to the old login.** If a server says that it
+  does not know your login any more, the app stops and asks you. That is right
+  only when the server's admin put back a backup from before 6.0; then choose
+  **Register again**. If nobody did, choose **Cancel**.
+- **Behind a reverse proxy** the server's admin enters the address you use,
+  once. Until then the app shows what the server says about it.
+- **iPhones before iOS 26** keep syncing the Personal vault as before: the new
+  login does not need the post-quantum signatures that they lack.
+
+How it works is under [Logging in to the server](#logging-in-to-the-server-600).
+
+### Logging in to the server (6.0.0)
+
+A login needs two things, and both come from your master password and your
+Secret Key: the **Login Key**, and a **signature** that names the server. For
+the signature the app takes a one-time number from the server, looks at the
+certificate it sees on that very connection and at the address you entered,
+and signs all of it. The server lets the login in only if the certificate is
+its own (behind a reverse proxy: if its admin entered that address). The
+signing key never leaves the phone; the server has only its public half. The
+phone does not store it: it is made anew at every unlock, with Face ID too.
+
+- **An account from 5.x** has no public half on the server yet. The first
+  login of a 6.0 app sends it, signed with the account's own signing key.
+- **It is sent once.** This phone remembers, sealed in the account's file,
+  which servers have it. Should one of them say later that it has none,
+  SecretSpace does not send it again and asks you. The honest cause is a
+  backup from before 6.0 that the admin put back. **Register again** then
+  sends it once more. A sync that runs by itself, such as the one at unlock,
+  only says so; press Sync to get the question.
+- **“This server does not know the address you use”** is the server's own
+  message: it is behind a reverse proxy whose address its admin has not
+  entered. It says what to do. If there should be no proxy, do not use that
+  connection.
+- **Over plain `http://`** there is no certificate, so only the address is
+  signed. That does not stop someone on the network in between.
+- **AutoFill** never sends the public half: it cannot write to the account's
+  file. It logs in once the app itself has synced with 6.0.
+
 ## New in 5.4.0: a server that lies gets nothing
 
 The app no longer believes the server where a lie could cost you a vault, a
@@ -106,7 +160,7 @@ On the phone itself:
   unencrypted page a login saved for https is not found either, and the window
   says how to change that.
 
-Works with servers 5.0 and newer; only a 5.4 server keeps `recovery_sig`.
+Works with 5.x servers; only a 5.4 server keeps `recovery_sig`.
 
 ## New in 5.1.11: one vault with a problem does not stop the others
 
@@ -627,6 +681,7 @@ names where Swift allows:
 | `Accounts` | `AccountStore`, `Account`, `VaultFile`: the PC's folder layout, vaults, contacts, the server address (`accounts`) |
 | `Entries`, `Changelog`, `Merge` | entries and their history, moves, the signed change log, the three-way merge (`vault`, `moves`, `changelog`, `sync`) |
 | `AccountServer` | the server's API v2 over HTTPS, with the server's own certificate pinned (`sync_client`) |
+| `SignedConnection` | the connection of a signed request (6.0): one of its own, whose certificate is the one that is signed |
 | `VaultSync`, `AccountSync` | one vault's sync; signing in, the list of vaults, sharing, members and roles, key changes, whose key to trust, password change, the membership check after unlock (`account_sync`) |
 | `OpenAccount` | an unlocked account as the app shows it: edits, archive, moves, vaults, members, activity, server log, import, auto-purge, Sync with its questions |
 | `NewAccount`, `Recovery` | a new account (phone only, or on a server) and its Emergency Kit; recovery with the 12 words, a new phrase; the delay after wrong passwords (`recovery`, `lockout`) |
@@ -750,7 +805,11 @@ What only an iPhone can show (`xtool dev` with the owner's Apple ID):
    once), lock and unlock again; with AutoFill, that the extension unlocks it too.
 7. The sealed names (5.1.8): unlock an account made with 5.1.7; vaults, people
    and Sync as before; with AutoFill, a site and a subdomain of it.
-8. The page's scheme (5.1.9), with AutoFill: a login saved for https on the
+8. The login's own connection (6.0.0), over the iPhone's own TLS:
+   `py -3 tools/swap_server.py --phone <this computer's address>` on a PC in
+   the same network. It says what to type on the phone and tells PASS or FAIL
+   for each of its four steps. The account it uses does not exist.
+9. The page's scheme (5.1.9), with AutoFill: a login saved for https on the
    https and on the http page of a site in Safari (the second offers nothing
    and says why), and what the window says in an app's own login form.
 
@@ -777,7 +836,7 @@ tested on Linux without a Mac or phone.
   hashes and which seals must (or must not) check are held to the PC's bytes;
   5.0 added `fingerprint_v2`. Groups already in `vectors.json` stay byte for
   byte as they are; a new one is only appended.
-- `tools/lab_server.py` starts a real SecretSpace Server over HTTPS with a
+- `tools/lab_server.py` starts a real SecretSpace Server 6.0 over HTTPS with a
   certificate of its own, fills it from the PC's code (alice, bob, carol and
   more, with shared vaults), runs the tests against it, and lets them ask the
   PC's code to act in between (edit, sync, share, remove, describe, import,
@@ -791,9 +850,17 @@ tested on Linux without a Mac or phone.
   a new account on the server, the unlock with its membership check or sync,
   Sync's questions, sharing, the master password and recovery, each step
   through `AppModel` as the screens call it.
+- **The login of 6.0**: what is signed is checked against
+  `login-vectors.json`, which every app and the server share.
+  `LoginServerTests` moves accounts from a real 5.4 server to 6.0 and tries
+  the login against a dishonest server with an HTTPS certificate of its own.
+  `LoginConnectionTests` runs against `tools/swap_server.py`, which breaks the
+  connection at every point of a request and shows another certificate on the
+  next: what was signed for one connection must never arrive over another.
 - CI does all of it against the PC app's current `main` on every change and
   once a week (`SECRETSPACE_LAB_REQUIRED=1`: a lab that did not start fails).
-  A second job compiles the iPhone app and its AutoFill extension with Xcode
+  A second job runs `LoginConnectionTests` on a Mac, over Apple's own TLS, and
+  compiles the iPhone app and its AutoFill extension with Xcode
   for iOS (`xcodebuild`, macOS runner, unsigned), so the screens cannot break
   unnoticed either.
 
@@ -803,6 +870,16 @@ FoundationNetworking on Linux has no such delegate, so there the same
 requests go through libcurl (`Sources/CCurlShim`, opened at run time) with
 that file as the only CA; the tests check that another certificate is
 refused.
+
+**A signed request (6.0) does not use URLSession.** URLSession wants the
+body before it connects, keeps connections, may send a request again by
+itself, and asks about the certificate only at a full handshake. So the app
+opens one connection for each signed request (Network.framework; libcurl on
+Linux), waits until it stands, reads the certificate from it, signs for that
+one and writes the request into that same connection. If it breaks, that is an
+error: nothing is sent again over another one. The code that writes the request
+and reads the answer is the same on both and tested on Linux; the few lines
+around `NWConnection` run only on Apple systems (CI's Mac, and step 8 above).
 
 Libraries: [swift-crypto](https://github.com/apple/swift-crypto) (4.0.0 or
 newer) for HKDF, X25519, Ed25519, AES-GCM, SHA-256 and ML-KEM-768 /

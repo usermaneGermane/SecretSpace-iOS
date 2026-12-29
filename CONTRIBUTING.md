@@ -64,7 +64,7 @@ contribution is published under the same licence.
 ## Versions across the apps
 
 The SecretSpace apps (Windows, Linux, Android, iPhone) and the servers
-(Windows, Linux) share **one version number** (5.x). Apps and a server with the
+(Windows, Linux) share **one version number** (6.x). Apps and a server with the
 same major and minor version (x.y) always work together; the Compatibility
 section of each README says which other combinations do. The browser extension has its
 own version and talks only to the desktop app. A change to a shared format or to
