@@ -71,6 +71,10 @@ int ss_http_available(void) {
 static size_t collect(char *data, size_t size, size_t count, void *user) {
     ss_http_result *r = user;
     size_t n = size * count;
+    if (n > r->max_body - r->body_len) {                       // whatever it said about its length
+        r->too_large = 1;
+        return 0;                                              // ends the request
+    }
     unsigned char *grown = realloc(r->body, r->body_len + n + 1);
     if (!grown) return 0;
     memcpy(grown + r->body_len, data, n);
@@ -81,9 +85,10 @@ static size_t collect(char *data, size_t size, size_t count, void *user) {
 }
 
 int ss_http_request(const char *method, const char *url, const char *const *headers, int header_count,
-                    const unsigned char *body, size_t body_len, const char *ca_file, long timeout_ms,
+                    const unsigned char *body, size_t body_len, const char *ca_file, long timeout_ms, size_t max_body,
                     ss_http_result *out) {
     memset(out, 0, sizeof *out);
+    out->max_body = max_body;
     if (!ss_http_available()) {
         out->curl_code = -1;
         strcpy(out->error, "libcurl is not available");
@@ -146,10 +151,12 @@ void ss_http_free(ss_http_result *r) {
 int ss_http_available(void) { return 0; }
 
 int ss_http_request(const char *method, const char *url, const char *const *headers, int header_count,
-                    const unsigned char *body, size_t body_len, const char *ca_file, long timeout_ms,
+                    const unsigned char *body, size_t body_len, const char *ca_file, long timeout_ms, size_t max_body,
                     ss_http_result *out) {
     (void)method; (void)url; (void)headers; (void)header_count; (void)body; (void)body_len; (void)ca_file;
-    (void)timeout_ms;
+    (void)timeout_ms; (void)max_body;
+    out->max_body = 0;
+    out->too_large = 0;
     out->status = 0;
     out->curl_code = -1;
     out->body = 0;

@@ -231,26 +231,25 @@ struct ImportFlow: ViewModifier {
     }
 }
 
-/// Export a vault in plain text (the PC's Export unencrypted): warned first;
-/// CSV leaves the archive out (for another password manager), JSON keeps it.
+/// Export a vault in plain text (the PC's Export unencrypted): warned first, and
+/// the master password asked for; CSV leaves the archive out (for another password manager), JSON keeps it.
 struct ExportFlow: ViewModifier {
     let model: AppModel
     let vaultId: String, vaultName: String
     @Binding var active: Bool
-    @State private var file: (name: String, text: String, count: Int, json: Bool)? = nil
+    @State private var file: AppModel.ExportFile? = nil
     @State private var saving = false
+    @State private var password = ""
     @Environment(\.look) private var look
 
     private func prepare(json: Bool) {
-        do {
-            let made = try model.exportFile(vaultId, json: json)
-            file = (made.name, made.text, made.count, json)
+        let typed = password
+        password = ""
+        model.exportFile(vaultId, json: json, password: typed) { made in
+            file = made
             active = false
             model.away = true
             saving = true
-        } catch {
-            active = false
-            model.say(messageOf(error))
         }
     }
 
@@ -263,15 +262,20 @@ struct ExportFlow: ViewModifier {
                             .fixedSize(horizontal: false, vertical: true)
                         Gap(Sp.s)
                         Muted(AppModel.EXPORT_NOTE, Typo.caption)
+                        Gap(Sp.s)
+                        Field("Master password", text: $password, secret: true, supporting: AppModel.EXPORT_ASKS)
                     } buttons: {
                         VStack(alignment: .trailing, spacing: Sp.xs) {
                             DangerButton("Export CSV") { prepare(json: false) }
+                                .disabled(password.isEmpty || model.busy != nil)
                             QuietButton("Export JSON", danger: true) { prepare(json: true) }
+                                .disabled(password.isEmpty || model.busy != nil)
                             QuietButton("Cancel") { active = false }
                         }
                     }
                 }
             }
+            .onChange(of: active) { _, _ in password = "" }
             .fileExporter(isPresented: $saving, document: TextFile(file?.text ?? ""),
                           contentType: file?.json == true ? .json : .commaSeparatedText,
                           defaultFilename: file?.name ?? "export") { result in

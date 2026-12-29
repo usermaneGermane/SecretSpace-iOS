@@ -410,9 +410,21 @@ final class EntriesTests: XCTestCase {
         XCTAssertEqual(AppModel.autofillEmpty(query: "", webDomain: nil), "Nothing saved for this app yet: search for the entry.")
         XCTAssertEqual(AppModel.autofillEmpty(query: "x", webDomain: nil), "No entry matches.")
         XCTAssertEqual(m.autofillEntries(webDomain: "evil.example", webScheme: "https", appId: "", query: "BANK").map { Py.text($0.1, "site") }, ["Bank"])
-        // An unencrypted page: not what is saved for https, but the search still finds it.
+        // An unencrypted page: not what is saved for https, and since 5.4 not through the search either.
+        add(m, "Router", user: "admin", url: "http://router.example")
+        func searched(_ q: String, _ scheme: String?) -> [String] {
+            m.autofillEntries(webDomain: "github.com", webScheme: scheme, appId: "", query: q).map { Py.text($0.1, "site") }
+        }
         XCTAssertEqual(m.autofillEntries(webDomain: "github.com", webScheme: "http", appId: "", query: "").count, 0)
-        XCTAssertEqual(m.autofillEntries(webDomain: "github.com", webScheme: "http", appId: "", query: "github").count, 1)
+        XCTAssertEqual(searched("github", "http"), [])
+        XCTAssertEqual(searched("github", "HTTP"), [])
+        XCTAssertEqual(searched("github", "https"), ["GitHub"])
+        XCTAssertEqual(searched("github", nil), ["GitHub"], "iOS did not name the scheme: as before")
+        XCTAssertEqual(searched("router", "http"), ["Router"], "saved for http")
+        XCTAssertEqual(m.autofillRefused(webScheme: "http", query: "GitHub")?.hasPrefix("1 entry is not saved for an http://"), true)
+        XCTAssertNil(m.autofillRefused(webScheme: "http", query: "router"))
+        XCTAssertNil(m.autofillRefused(webScheme: "http", query: " "))
+        XCTAssertNil(m.autofillRefused(webScheme: "https", query: "github"))
         XCTAssertEqual(m.autofillEntries(webDomain: "github.com", webScheme: nil, appId: "", query: "").count, 1)
         XCTAssertNil(AppModel.autofillPageNote(webDomain: "github.com", webScheme: "https"))
         XCTAssertNil(AppModel.autofillPageNote(webDomain: nil, webScheme: nil))

@@ -208,7 +208,8 @@ final class AppModelLabTests: XCTestCase {
         m.sync()
         let before = m.settings.lastSynced("nora")
         phone.clock.now += 3600
-        try m.open!.account.markVault(id, ("key_generation", .int(7)))
+        let key = try m.open!.account.vaultFile(id).vaultKey, record = m.open!.account.vaultRecord(id)
+        try m.open!.account.holdNewerKey(id, 7)
         m.sync()
         XCTAssertTrue(m.syncTrouble?.failed.first?.hasPrefix("“Nora's odd one” was not synced: The server offers an older key") ?? false)
         XCTAssertEqual(m.syncTrouble?.failed.count, 1)
@@ -220,7 +221,7 @@ final class AppModelLabTests: XCTestCase {
         XCTAssertNil(m.syncTrouble, "nothing over the lock screen")
         m.unlock(username: "nora", password: "nora's pass", kit: nil)
         XCTAssertEqual(m.syncTrouble?.failed.count, 1, "said after the sync at unlock too")
-        try m.open!.account.markVault(id, ("key_generation", .int(0)))
+        try m.open!.account.holdKeyAgain(id, key, record)
         m.setSyncOnUnlock(false)
         m.syncTroubleAgain()
         XCTAssertNil(m.syncTrouble)
@@ -431,6 +432,43 @@ final class AppModelLabTests: XCTestCase {
         XCTAssertTrue(members.removeText("bob").hasPrefix("Remove bob from “Nora's porch”?"))
         members.changeKey()
         XCTAssertNil(members.ask)
+        XCTAssertNil(members.checks, "bob was confirmed when the vault was shared")
+        XCTAssertFalse(members.mustCheck)
+
+        // A shared vault from before 5.4 has no list of confirmed members: the key change asks first, then goes on.
+        func generation() -> Int { m.open!.account.vaultRecord(porch.id).int("key_generation") ?? 0 }
+        let before = generation()
+        try m.open!.account.markVault(porch.id, ("confirmed_members", .emptyObject))
+        members.reload()
+        XCTAssertTrue(members.mustCheck)
+        XCTAssertTrue(MembersModel.detail(members.members!.first { $0.username == "bob" }!, owner: true).0
+            .hasSuffix("not confirmed for this vault"))
+        XCTAssertTrue(members.changeKeyText.contains("Not confirmed for this vault on this phone: bob"))
+        members.changeKey()
+        XCTAssertEqual(members.checks?.map { $0.username }, ["bob"])
+        XCTAssertEqual(members.checks?.first?.keys?.fingerprint, Lab.s("bob_fingerprint"))
+        XCTAssertFalse(members.checkDone)
+        members.finishCheck()
+        XCTAssertEqual(generation(), before, "nothing before bob is confirmed or removed")
+        members.toggleLeaving("bob")
+        XCTAssertEqual(members.checkAction, "Remove bob and change the key")
+        members.toggleLeaving("bob")
+        members.confirmMember("bob")
+        XCTAssertTrue(members.checkDone)
+        XCTAssertEqual(members.checkAction, "Change key")
+        members.finishCheck()
+        XCTAssertNil(members.checks)
+        XCTAssertEqual(generation(), before + 1)
+        XCTAssertFalse(members.mustCheck)
+
+        // Only looked at: "Done" takes the mark away and changes no key.
+        try m.open!.account.markVault(porch.id, ("check_members", .bool(true)))
+        members.startCheck()
+        XCTAssertEqual(members.checkAction, "Done")
+        members.finishCheck()
+        XCTAssertFalse(m.open!.account.vaultRecord(porch.id).flag("check_members"))
+        XCTAssertEqual(generation(), before + 1)
+
         members.remove("bob")
         XCTAssertEqual(members.members!.map { $0.username }, ["nora"])
 

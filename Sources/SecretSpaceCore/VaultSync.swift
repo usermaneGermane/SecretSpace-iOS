@@ -56,6 +56,20 @@ public enum Servers {
         return identity(a) == identity(b)
     }
 
+    /// Is this an unencrypted (http://) address of another machine (the PC's is_plain_remote)? On such a connection
+    /// someone on the network can take the login and act as the account on the server. Judged by the host the
+    /// request would go to; an address nobody could connect to counts too when it says http.
+    public static func isPlainRemote(_ url: String?) -> Bool {
+        let text = Py.strip(url ?? "")
+        guard text.lowercased().hasPrefix("http:") else { return false }
+        guard let host = URL(string: text)?.host?.lowercased() else { return true }
+        let bare = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        if bare == "localhost" || bare == "::1" { return false }
+        let parts = bare.split(separator: ".", omittingEmptySubsequences: false)
+        let ipv4 = parts.count == 4 && parts.allSatisfy { UInt8($0) != nil && $0.utf8.allSatisfy { (0x30...0x39).contains($0) } }
+        return !(ipv4 && parts[0] == "127")
+    }
+
     /// Whether `base` describes the copy now on the server at `url`: agreed
     /// with this same address, and the server not gone back to an earlier
     /// revision. A base with no origin (from before origins) is trusted.

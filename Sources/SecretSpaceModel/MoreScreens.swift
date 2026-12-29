@@ -171,6 +171,18 @@ extension AppModel {
 
     public var biometricsOn: Bool { open.map { biometrics.isOn($0.account.username) } ?? false }
 
+    /// The dialog about an unencrypted server address (the PC's plain_http_ok).
+    public static let plainHttpTitle = "This connection is not encrypted"
+    public static let plainHttpText = "The address starts with http://, so what this phone and the server say to each " +
+        "other can be read on the network in between.\n\nYour vaults stay safe: they are encrypted on this phone before " +
+        "they leave it. But someone listening could take over the account ON THE SERVER: lock you out there, or delete " +
+        "what it holds.\n\nFine inside a network you trust (your home, your office). Anywhere else use an https:// " +
+        "address.\n\nContinue?"
+
+    public static let KIT_ASKS = "Enter your master password to save your Secret Key as a file."
+    public static let PHRASE_ASKS = "Enter your master password to make a new recovery phrase. The new words open the " +
+        "account without it."
+
     // ------------------------------------------------------------------ the master password
     /// What is wrong with a new master password, as the dialog says it; nil when nothing.
     public static func passwordProblem(current: String, new: String, again: String) -> String? {
@@ -296,26 +308,28 @@ extension AppModel {
     public static let EXPORT_NOTE = "CSV: for another password manager or a browser; archived entries are left out. " +
         "JSON: everything, the archive included."
 
-    /// Export a vault in plain text (the PC's Export unencrypted): the file's name, its text and how many accounts.
-    /// CSV leaves the archive out (for another password manager), JSON keeps it.
-    public func exportFile(_ vaultId: String, json: Bool) throws -> (name: String, text: String, count: Int) {
-        guard let open, let data = open.data[vaultId] else { throw AppError("That vault is not open.") }
-        let (text, count) = json ? try Importers.exportJson(data) : try Importers.exportCsv(data)
-        return ("\(open.account.username)-passwords.\(json ? "json" : "csv")", text, count)
+    public static let EXPORT_ASKS = "Enter your master password to export."
+
+    /// A vault in plain text, as a file.
+    public struct ExportFile {
+        public let name: String, text: String, count: Int, json: Bool
+    }
+
+    /// Export a vault in plain text (the PC's Export unencrypted): `ready` gets the file once the master password
+    /// was right. CSV leaves the archive out (for another password manager), JSON keeps it.
+    public func exportFile(_ vaultId: String, json: Bool, password: String, _ ready: @escaping (ExportFile) -> Void) {
+        withMasterPassword(password) { open in
+            guard let data = open.data[vaultId] else { throw AppError("That vault is not open.") }
+            let (text, count) = json ? try Importers.exportJson(data) : try Importers.exportCsv(data)
+            let file = ExportFile(name: "\(open.account.username)-passwords.\(json ? "json" : "csv")", text: text,
+                                  count: count, json: json)
+            self.ui { if self.open === open { ready(file) } }
+        }
     }
 
     /// After the file was written (the share sheet or the document picker).
     public func exported(_ count: Int) {
         say("Exported \(count) account(s) in plain text. Delete the file once you are done with it.")
-    }
-
-    /// Export to a file the user picked, written here.
-    public func export(_ vaultId: String, json: Bool, to url: URL) {
-        run("Exporting…") {
-            let file = try self.exportFile(vaultId, json: json)
-            try self.services.files.write(url, Data(file.text.utf8))
-            self.ui { self.exported(file.count) }
-        }
     }
 
     // ------------------------------------------------------------------ getting in
@@ -391,7 +405,23 @@ extension AppModel {
         let all = open.vaults().flatMap { v in open.entries(v.id).map { (v.name, $0) } }
         let q = Self.trim(query).lowercased()
         if q.isEmpty { return all.filter { Matching.matches($0.1, webDomain: webDomain, webScheme: webScheme, appId: appId) } }
-        return all.filter { (_, e) in ["site", "username", "url"].contains { Py.text(e, $0).lowercased().contains(q) } }
+        // Searching does not get around the rule: on an http page a login saved for https is refused here too.
+        return Self.found(all, q).filter { Matching.schemeAllows(Py.text($0.1, "url"), webScheme) }
+    }
+
+    private static func found(_ all: [(String, Obj)], _ q: String) -> [(String, Obj)] {
+        all.filter { (_, e) in ["site", "username", "url"].contains { Py.text(e, $0).lowercased().contains(q) } }
+    }
+
+    /// Under the search on an unencrypted page: how many entries it found and may not fill there, and what to do; nil: none.
+    public func autofillRefused(webScheme: String?, query: String) -> String? {
+        let q = Self.trim(query).lowercased()
+        guard let open, !q.isEmpty else { return nil }
+        let all = open.vaults().flatMap { v in open.entries(v.id).map { (v.name, $0) } }
+        let n = Self.found(all, q).filter { !Matching.schemeAllows(Py.text($0.1, "url"), webScheme) }.count
+        if n == 0 { return nil }
+        return (n == 1 ? "1 entry is" : "\(n) entries are") + " not saved for an http:// address and cannot be filled on " +
+            "this unencrypted page. If this is your own device, give the entry its http:// address in SecretSpace."
     }
 
     public static func autofillEmpty(query: String, webDomain: String?) -> String {

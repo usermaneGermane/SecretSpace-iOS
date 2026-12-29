@@ -35,6 +35,12 @@ public final class MembersModel {
     public let vaultId: String
     public private(set) var members: [AccountSync.Member]? = nil
     public var ask: Ask? = nil
+    /// "Check the members of this vault": every other member with their fingerprint; nil: not shown.
+    public private(set) var checks: [AccountSync.MemberCheck]? = nil
+    /// Marked there to be taken out.
+    public private(set) var leaving: Set<String> = []
+    /// A key change waits for that check; without one, "Done" only closes it.
+    public private(set) var keyWaits = false
     @ObservationIgnored private var asked = false
 
     public init(_ model: AppModel, vaultId: String) {
@@ -61,11 +67,14 @@ public final class MembersModel {
     /// A member's second line (the PC's sharing_ui.member_detail): role, how
     /// their copy of the key is wrapped (when known), and whether the
     /// fingerprint was checked -- and whether it is a warning.
-    public static func detail(_ m: AccountSync.Member) -> (String, Bool) {
+    /// `owner`: this account is one, so it matters whether they may get the vault's next key.
+    public static func detail(_ m: AccountSync.Member, owner: Bool = false) -> (String, Bool) {
         var parts = [roleLabel(m.role)]
         if let wrap = WRAP_LABELS[m.wrap] { parts.append(wrap) }
         if !m.me { parts.append(m.verified ? "fingerprint checked on this phone" : "fingerprint not checked on this phone") }
-        return (parts.joined(separator: "  ·  "), !m.me && !m.verified)
+        let unconfirmed = owner && !m.me && !m.confirmed
+        if unconfirmed && m.verified { parts.append("not confirmed for this vault") }
+        return (parts.joined(separator: "  ·  "), !m.me && !m.verified || unconfirmed)
     }
 
     /// The screen is shown, or what ran has ended: ask for the list, once, when nothing else runs.
@@ -95,6 +104,86 @@ public final class MembersModel {
         }
     }
 
+    // ------------------------------------------------------------------ "Check the members of this vault"
+    public static let checkTitle = "Check the members of this vault"
+    public static let checkText = "The server says who is in this vault, and it could name someone you never let in. A new " +
+        "key goes only to the people you confirm here. Ask each of them to open Vaults → Members in their SecretSpace and " +
+        "read you the fingerprint at the top — in person or on the phone, not by a message through this server."
+
+    /// An owner, and somebody here is not confirmed for this vault on this phone.
+    public var mustCheck: Bool { isOwner && (members ?? []).contains { !$0.me && !$0.confirmed } }
+
+    /// Everyone's keys from the server, then the list to go through.
+    public func startCheck() {
+        guard let open else { return }
+        ask = nil
+        let id = vaultId
+        model.run("Asking the server…") {
+            let found = try open.membersToCheck(id)
+            self.model.ui { self.show(found, leaving: [], keyWaits: false) }
+        }
+    }
+
+    private func show(_ found: [AccountSync.MemberCheck], leaving: Set<String>, keyWaits: Bool) {
+        checks = found
+        self.leaving = leaving.intersection(found.map { $0.username })
+        self.keyWaits = keyWaits
+    }
+
+    /// "It matches": they belong in this vault, with these keys.
+    public func confirmMember(_ who: String) {
+        guard let open, let keys = checks?.first(where: { $0.username == who })?.keys else { return }
+        let id = vaultId
+        model.run("Saving…") {
+            try open.confirmMember(id, keys)
+            self.model.ui {
+                self.leaving.remove(who)
+                self.checks = self.checks?.map {
+                    $0.username != who ? $0 : .init(username: who, role: $0.role, keys: keys, problem: "", confirmed: true)
+                }
+            }
+        }
+    }
+
+    /// "Remove", or taken back.
+    public func toggleLeaving(_ who: String) { if leaving.remove(who) == nil { leaving.insert(who) } }
+
+    /// Is everyone confirmed or marked to go?
+    public var checkDone: Bool { (checks ?? []).allSatisfy { $0.confirmed || leaving.contains($0.username) } }
+
+    public var checkAction: String {
+        leaving.isEmpty ? (keyWaits ? "Change key" : "Done")
+            : "Remove \(leaving.sorted { Py.less($0, $1) }.joined(separator: ", ")) and change the key"
+    }
+
+    public func finishCheck() {
+        if !checkDone { return }
+        let out = leaving.sorted { Py.less($0, $1) }
+        let change = keyWaits || !out.isEmpty
+        closeCheck()
+        if change { return newKey(out) }
+        do { try model.open?.account.markVault(vaultId, ("check_members", .bool(false))) } catch { model.say(messageOf(error)) }
+        reload()
+    }
+
+    public func closeCheck() { show([], leaving: [], keyWaits: false); checks = nil }
+
+    /// A new key, taking `out` out. Not everyone confirmed: nothing changes, and the check comes up; then it goes on.
+    private func newKey(_ out: [String]) {
+        guard let open else { return }
+        let id = vaultId
+        model.run(out.isEmpty ? "Changing the key…" : "Removing \(out.joined(separator: ", ")) and changing the key…") {
+            do {
+                try open.changeKey(id, remove: out)
+            } catch let e where e is MembersNotConfirmed || e is KeyChanged {
+                let found = try open.membersToCheck(id)
+                return self.model.ui { self.show(found, leaving: Set(out), keyWaits: true) }
+            }
+            let listed = try open.members(id)
+            self.model.ui { self.members = listed }
+        }
+    }
+
     /// Check (a member's fingerprint not compared yet), or Add a person: their keys, then the fingerprint dialog.
     public func lookUp(_ who: String, role: String?) {
         guard let open else { return }
@@ -119,7 +208,9 @@ public final class MembersModel {
                 self.model.ui { self.model.say("“\(name)” is now shared with \(keys.username)") }
             }
         } else {
-            step("Saving…") { try $0.trust(keys) }
+            // An owner's word counts for this vault too: they may get its next key.
+            let confirms = isOwner && keys.fingerprintV2
+            step("Saving…") { if confirms { try $0.confirmMember(id, keys) } else { try $0.trust(keys) } }
         }
     }
 
@@ -131,21 +222,19 @@ public final class MembersModel {
 
     public func remove(_ who: String) {
         ask = nil
-        let id = vaultId
-        step("Removing \(who) and changing the key…") { try $0.changeKey(id, remove: [who]) }
+        newKey([who])
     }
 
     public func changeKey() {
         ask = nil
-        let id = vaultId
-        step("Changing the key…") { try $0.changeKey(id) }
+        newKey([])
     }
 
-    /// The members who stay and whose keys were never compared here (the PC's `unchecked`).
+    /// The members who stay and were never confirmed for this vault here (the PC's `unchecked`).
     public func unchecked(leaving: String? = nil) -> String {
-        let names = (members ?? []).filter { !$0.me && !$0.verified && $0.username != leaving }.map { $0.username }
-        return names.isEmpty ? "" : "\n\nNot checked on this phone: \(names.joined(separator: ", ")). The new key goes " +
-            "to the keys the server gives for them. Compare fingerprints first (Check) if you can."
+        let names = (members ?? []).filter { !$0.me && !$0.confirmed && $0.username != leaving }.map { $0.username }
+        return names.isEmpty ? "" : "\n\nNot confirmed for this vault on this phone: \(names.joined(separator: ", ")). " +
+            "You compare their fingerprint first; the new key goes to nobody you did not confirm."
     }
 
     public func removeText(_ who: String) -> String {

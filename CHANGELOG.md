@@ -2,6 +2,28 @@
 
 Every released version of SecretSpace-iOS, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-iOS/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [5.4.0](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.4.0) - 2026-12-28
+
+**SecretSpace for iPhone 5.4.0:** a security release. A review of the whole of SecretSpace found weak points, and this version fixes them. We know of nobody who used them. **Please update every device and the server.**
+
+- **Sharing:** a vault's new key goes only to people you confirmed for that vault on this phone. A vault you shared before 5.4 needs this once: *Vaults → Check members*. Compare the fingerprint with each person, or remove them.
+- **Your own vaults are never deleted because of what the server says.** One that is no longer there stays on this phone, and you choose: put it on the server, or delete it here.
+- **Old vault keys are refused**, answers about another name too, and vault ids that are not written as one.
+- **Entries:** a version replaced by a sync stays in the entry's history.
+- **Recovery copy:** signed by the account; one without a signature no longer replaces the copy on the phone, both are kept.
+- **The master password again** before a plain-text export, the Emergency Kit and a new recovery phrase. Face ID does not count there.
+- **An address with `http://`** on another machine is asked about before anything is sent.
+- **Lock, clipboard and the delay after wrong passwords** go by the phone's running time, not by its date. A file picker holds the lock off for two minutes at most, or for the time you chose if that is longer.
+- **Keyboards:** no field corrects, suggests or learns. The recovery words are typed in a secure field.
+- **AutoFill:** on an http page the search no longer fills a login saved for https.
+- **Face ID is asked for only when you press *Unlock with Face ID*.** Until now the app asked at once, before you could pick the account.
+- **The title of a window is no longer cut off** when the keyboard is open.
+- **Server replies** have a size limit and redirects are not followed.
+
+No change to the vault format or the encryption.
+
+**Works with** SecretSpace server 5.0, 5.1 and 5.4, and every 5.x app. Update the server to 5.4.0 too: some of the fixes are there.
+
 ## [5.1.11](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.1.11) - 2026-12-27
 
 **SecretSpace for iPhone 5.1.11:** one vault with a problem no longer stops the sync of the others, and a sync goes on for a while when you leave the app.

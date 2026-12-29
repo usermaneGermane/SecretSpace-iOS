@@ -34,13 +34,17 @@ public final class DispatchWorker: Worker {
 
 // ---------------------------------------------------------------------- time
 public protocol Clock: AnyObject {
-    /// Seconds since 1970.
+    /// Seconds since 1970: for what is shown and stored. Anyone holding the phone can set it.
     var now: Double { get }
+    /// Seconds since the phone started. Nobody can set it back, and it goes on while the phone sleeps: for every
+    /// delay and time limit.
+    var uptime: Double { get }
 }
 
 public final class SystemClock: Clock {
     public init() {}
     public var now: Double { Date().timeIntervalSince1970 }
+    public var uptime: Double { Uptime.seconds }
 }
 
 // ---------------------------------------------------------------------- settings

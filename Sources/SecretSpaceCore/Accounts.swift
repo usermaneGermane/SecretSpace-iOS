@@ -19,10 +19,16 @@ public final class NeedsConversion: SecretSpaceError, @unchecked Sendable {
     }
 }
 
+/// A key this vault had before its present one: whoever was removed since still has it, so it is never taken again.
+public final class OldKey: SecretSpaceError, @unchecked Sendable {}
+
 /// The accounts on this device, in the PC's folder layout (accounts.py):
 ///
 ///     <home>/accounts/<username>/account.json, keyset.ssk, recovery.ssk,
 ///                               vaults/<id>.ssv (+ .bak, + .base)
+///     recovery-earlier.ssk      only after a server gave this phone another
+///                               recovery copy without the account's
+///                               signature: the one from before it
 ///
 /// One made on a PC opens here, Secret Key storage permitting. One written
 /// here is format 3 since 5.1.8: the names of vaults and contacts in its
@@ -32,6 +38,8 @@ public final class AccountStore {
     public static let ACCOUNT_FILE = "account.json"
     public static let KEYSET_FILE = "keyset.ssk"
     public static let RECOVERY_FILE = "recovery.ssk"
+    /// The recovery copy from before a server handed out another one that the account did not sign (receiveRecovery).
+    public static let EARLIER_RECOVERY_FILE = "recovery-earlier.ssk"
     public static let VAULTS_DIR = "vaults"
     public static let VAULT_SUFFIX = ".ssv"
     /// In the clear, as the PC and SecretSpace up to 5.1.7 write it: read, and sealed at the next unlock.
@@ -53,6 +61,13 @@ public final class AccountStore {
     /// them: `4c7f7ed9`. "" for no id (accounts.short_vault_id).
     public static func shortVaultId(_ vaultId: String?) -> String {
         String(String.UnicodeScalarView(Py.strip(vaultId ?? "").unicodeScalars.prefix(SHORT_ID_LENGTH)))
+    }
+
+    /// Is this how a vault's id is written, exactly? It names the vault's
+    /// files, so "AB..." or "ab c..." could mean another vault's.
+    public static func validVaultId(_ vaultId: String?) -> Bool {
+        guard let u = vaultId?.utf8, u.count == 32 else { return false }
+        return u.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
     }
 
     /// A vault name as it is stored, or ValueError saying what is wrong.
@@ -256,7 +271,9 @@ public final class AccountStore {
     public func adoptFromServer(_ username: String, _ me: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data,
                                 _ password: String, _ server: JSON) throws -> Account {
         try requireWritable()
-        guard let vaultId = me.text("personal_vault") else { throw StateError("The server named no personal vault.") }
+        guard let vaultId = me.text("personal_vault"), Self.validVaultId(vaultId) else {
+            throw StateError("The server's answer about this account cannot be used. Nothing was changed.")
+        }
         let folder = try accountDir(username)
         let key = try SealedInfo.key(keyset)
         var info: JSON
@@ -272,7 +289,7 @@ public final class AccountStore {
                 let stored = info.with(("server", server),
                                        ("secret_key", try secrets.protect(secret, username: username, password: password)))
                 try Disk.writeText(folder.appendingPathComponent(Self.KEYSET_FILE), me.text("keyset") ?? "")
-                try Disk.writeText(folder.appendingPathComponent(Self.RECOVERY_FILE), me.text("recovery") ?? "")
+                _ = try receiveRecovery(username, keyset, .emptyObject, me.text("recovery"), me.text("recovery_sig"))
                 try writeStored(username, stored)
                 return try opened(username, stored, keyset, secret, loginKey)
             }
@@ -295,7 +312,7 @@ public final class AccountStore {
                          ("secret_key", try secrets.protect(secret, username: username, password: password)))
             .without("convert")
         try Disk.writeText(folder.appendingPathComponent(Self.KEYSET_FILE), me.text("keyset") ?? "")
-        try Disk.writeText(folder.appendingPathComponent(Self.RECOVERY_FILE), me.text("recovery") ?? "")
+        info = try receiveRecovery(username, keyset, info, me.text("recovery"), me.text("recovery_sig"))
         try writeInfo(username, info, key)                  // last: it makes it an account
         return try Account(self, username, info, keyset, secret, loginKey)
     }
@@ -303,20 +320,93 @@ public final class AccountStore {
     /// The recovery copy on this phone (an account in the format of SecretSpace 3 is not opened here).
     public func readRecoveryCopy(_ username: String) throws -> String {
         if try readAnyInfo(username).int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
-        return try Disk.readText(try path(username, Self.RECOVERY_FILE))
+        return readOptional(username, Self.RECOVERY_FILE)
+    }
+
+    /// A file of the account, "" when it has none.
+    func readOptional(_ username: String, _ name: String) -> String {
+        guard let file = try? path(username, name), file.isFile else { return "" }
+        return (try? Disk.readText(file)) ?? ""
+    }
+
+    /// How many recovery copies that were replaced are remembered (their hashes).
+    static let RECOVERY_REPLACED_KEPT = 20
+
+    private static func copyHash(_ sealed: String) -> String { AccountCrypto.sha256(Data(sealed.utf8)).hex }
+
+    /// `sealed` is the account's recovery copy, by its own signature: the
+    /// copies here before it go -- one kept beside it would still open with the
+    /// old phrase. Returns `info` with what is to be kept.
+    func replaceRecovery(_ username: String, _ info: JSON, _ sealed: String, _ signature: String) throws -> JSON {
+        let before = [readOptional(username, Self.EARLIER_RECOVERY_FILE), readOptional(username, Self.RECOVERY_FILE)]
+        try Disk.writeText(try path(username, Self.RECOVERY_FILE), sealed)
+        try path(username, Self.EARLIER_RECOVERY_FILE).delete()
+        let hash = Self.copyHash(sealed)
+        var replaced = (info["recovery_replaced"]?.arrayValue ?? []).compactMap { $0.stringValue }.filter { $0 != hash }
+        for copy in before where !copy.isEmpty && copy != sealed && !replaced.contains(Self.copyHash(copy)) {
+            replaced.append(Self.copyHash(copy))
+        }
+        return info.with(("recovery_sig", .string(signature)),
+                         ("recovery_replaced", .array(replaced.suffix(Self.RECOVERY_REPLACED_KEPT).map { .string($0) })))
+    }
+
+    /// A recovery copy from a server, which must not be able to take the
+    /// user's way back in away. Returns `info` with what is to be kept.
+    ///
+    /// - One that is no recovery copy, or has a signature that is not this
+    ///   account's, is ignored; so is one that was replaced here before.
+    /// - With the account's signature it replaces the one here (a new phrase
+    ///   was made on another device; the old phrase opens nothing any more).
+    /// - Without a signature (an older server or app) nobody can tell a new
+    ///   phrase from junk: it is taken, and the copy from before is kept beside
+    ///   it. A recovery tries both (`recoverHere`).
+    func receiveRecovery(_ username: String, _ keyset: Keyset, _ info: JSON, _ offered: String?,
+                         _ signed: String?) throws -> JSON {
+        let sealed = offered ?? "", signature = signed ?? ""
+        if !AccountCrypto.isRecoveryCopy(sealed) ||
+            (!signature.isEmpty && !AccountCrypto.recoverySigned(keyset, username, sealed, signature)) ||
+            (info["recovery_replaced"]?.arrayValue ?? []).contains(where: { $0.stringValue == Self.copyHash(sealed) }) {
+            return info
+        }
+        let current = readOptional(username, Self.RECOVERY_FILE), earlier = readOptional(username, Self.EARLIER_RECOVERY_FILE)
+        if !signature.isEmpty {
+            if sealed == current && earlier.isEmpty && info.text("recovery_sig") == signature { return info }
+            return try replaceRecovery(username, info, sealed, signature)
+        }
+        if sealed == current || sealed == earlier { return info }
+        if !current.isEmpty && earlier.isEmpty { try Disk.writeText(try path(username, Self.EARLIER_RECOVERY_FILE), current) }
+        try Disk.writeText(try path(username, Self.RECOVERY_FILE), sealed)
+        return info
+    }
+
+    /// The keyset from the 12 words and this phone's recovery copy, or the one from before it. CryptoError when they
+    /// open neither.
+    public func recoverHere(_ username: String, _ phrase: String) throws -> Keyset {
+        var problem: CryptoError? = nil
+        for sealed in [try readRecoveryCopy(username), readOptional(username, Self.EARLIER_RECOVERY_FILE)] where !sealed.isEmpty {
+            do {
+                return try AccountCrypto.recoverAccount(username: username, phrase: phrase, sealedRecovery: sealed)
+            } catch let e as CryptoError { problem = problem ?? e }
+        }
+        throw problem ?? CryptoError("There is no recovery copy of this account on this phone.")
     }
 
     /// After a recovery of an account on this phone only: the same keys under
     /// the new password and phrase, and the new Secret Key stored for the new
     /// password. The vault files are not touched (the PC's replace_keys).
-    public func replaceKeys(_ username: String, _ sealedKeyset: String, _ sealedRecovery: String, _ secret: Data,
-                            _ password: String) throws {
+    public func replaceKeys(_ username: String, _ keyset: Keyset, _ sealedKeyset: String, _ sealedRecovery: String,
+                            _ secret: Data, _ password: String) throws {
         try requireWritable()
         let info = try readAnyInfo(username)
         if info.int("format") == Self.OLD_ACCOUNT_FORMAT { throw NeedsConversion(username: username) }
         try Disk.writeText(try path(username, Self.KEYSET_FILE), sealedKeyset)
-        try Disk.writeText(try path(username, Self.RECOVERY_FILE), sealedRecovery)
-        try writeSecretRecord(username, try secrets.protect(secret, username: username, password: password))
+        let record = try secrets.protect(secret, username: username, password: password)
+        let key = try SealedInfo.key(keyset)
+        let whole = try? SealedInfo.open(info, key, username)          // nil: damaged, said at the unlock that follows
+        let kept = try replaceRecovery(username, whole ?? .emptyObject, sealedRecovery,
+                                       try AccountCrypto.signRecovery(keyset, username, sealedRecovery))
+        if whole != nil { try writeInfo(username, kept, key) }
+        try writeSecretRecord(username, record)
     }
 
     /// Remove the account's folder, then its device key. The caller has checked the password.
@@ -507,9 +597,16 @@ public final class Account {
         public let mldsaPublic: Data?
     }
 
+    /// `name` as this device has it among its contacts. A server knows a name in any letter case; so do the contacts
+    /// here, or "BOB" would be a stranger beside a known "bob".
+    private func spelling(_ name: String) -> String {
+        guard let seen = info.obj("fingerprints_seen"), !seen.has(name) else { return name }
+        return seen.keys.first { $0.lowercased() == name.lowercased() } ?? name
+    }
+
     /// The keys this device has seen for another account, or nil.
     public func contact(_ name: String) -> Contact? {
-        guard let found = info.obj("fingerprints_seen")?.obj(name),
+        guard let found = info.obj("fingerprints_seen")?.obj(spelling(name)),
               let pub = try? AccountCrypto.unb64(found.text("public_key"), "key"),
               let sig = try? AccountCrypto.unb64(found.text("signing_key"), "key") else { return nil }
         func pq(_ key: String) -> Data? {
@@ -531,8 +628,43 @@ public final class Account {
             fields.append(("mlkem_public", .string(AccountCrypto.b64(mlkemPublic))))
             fields.append(("mldsa_public", .string(AccountCrypto.b64(mldsaPublic))))
         }
-        let seen = (info.obj("fingerprints_seen") ?? .emptyObject).with((name, .object(fields)))
+        let seen = (info.obj("fingerprints_seen") ?? .emptyObject).with((spelling(name), .object(fields)))
         try writeInfo(info.with(("fingerprints_seen", seen)))
+    }
+
+    // Who may get a vault's key: the members this user gave access to, or
+    // confirmed, on this device. A list per vault, name -> fingerprint, in the
+    // vault's record (sealed). Never filled from what a server says.
+    public func confirmedMembers(_ vaultId: String) -> [(String, String)] {
+        (vaultRecord(vaultId).obj("confirmed_members")?.objectValue ?? []).compactMap { pair in
+            pair.1.stringValue.map { (pair.0, $0) }
+        }
+    }
+
+    private func writeConfirmed(_ vaultId: String, _ list: [(String, String)]) throws {
+        try markVault(vaultId, ("confirmed_members", .object(list.map { ($0.0, .string($0.1)) })))
+    }
+
+    /// The user saw this fingerprint and wants them in this vault.
+    func confirmMember(_ vaultId: String, _ name: String, _ fingerprint: String) throws {
+        try writeConfirmed(vaultId, confirmedMembers(vaultId).filter { $0.0.lowercased() != name.lowercased() }
+                           + [(name, fingerprint)])
+    }
+
+    /// Whoever is not in `names` is no member any more: should they come back, the user is asked again.
+    func keepConfirmed(_ vaultId: String, _ names: [String]) throws {
+        let names = Set(names.map { $0.lowercased() })
+        let before = confirmedMembers(vaultId)
+        let kept = before.filter { names.contains($0.0.lowercased()) }
+        if kept.count != before.count { try writeConfirmed(vaultId, kept) }
+    }
+
+    /// Is this member confirmed for this vault, with the keys this device has for them now?
+    public func memberConfirmed(_ vaultId: String, _ name: String) -> Bool {
+        guard let seen = contact(name),
+              let told = confirmedMembers(vaultId).first(where: { $0.0.lowercased() == name.lowercased() })?.1 else { return false }
+        return told == AccountCrypto.accountFingerprint(publicKey: seen.publicKey, signingKey: seen.signingKey,
+                                                        mlkemPublic: seen.mlkemPublic, mldsaPublic: seen.mldsaPublic)
     }
 
     public func signingKeyFor(_ name: String) -> Data? {
@@ -591,7 +723,10 @@ public final class Account {
     }
 
     // -- its vaults --------------------------------------------------------
-    private func extra() -> JSON { info.obj("vaults") ?? .emptyObject }
+    /// An id written another way ("AB...") would name another vault's files, the personal vault's too: left out.
+    private func extra() -> JSON {
+        .object((info.obj("vaults")?.objectValue ?? []).filter { AccountStore.validVaultId($0.0) && $0.0 != personalId })
+    }
 
     /// The personal vault first, then the others by name.
     public func vaultIds() -> [String] {
@@ -619,6 +754,55 @@ public final class Account {
         guard let vaultId, vaultId != personalId else { return AccountStore.ROLE_OWNER }
         if let role = vaultRecord(vaultId).text("role"), AccountStore.ROLES.contains(role) { return role }
         return AccountStore.ROLE_OWNER
+    }
+
+    /// Did this account make this vault, or was it ever its owner? Such a vault is never deleted because of what a
+    /// server says.
+    public func wasOwner(_ vaultId: String) -> Bool {
+        vaultRole(vaultId) == AccountStore.ROLE_OWNER || vaultRecord(vaultId).flag("was_owner")
+    }
+
+    // -- the keys a vault has had --------------------------------------------
+    // info["vault_keys_seen"]: vault id -> {"generation": the key generation
+    // last held, "keys": every key held, as AccountCrypto.vaultKeyId, the
+    // newest last}. It stays when the vault goes, so that a server cannot take
+    // a vault away and bring it back under a key a removed member has.
+    private func keysSeen(_ vaultId: String) -> (generation: Int, keys: [String]) {
+        let found = info.obj("vault_keys_seen")?.obj(vaultId)
+        var generation = found?.int("generation") ?? 0
+        var keys = (found?["keys"]?.arrayValue ?? []).compactMap { $0.stringValue }
+        // The key held now counts, also one from before this list was kept or one that an older version took meanwhile.
+        if extra().has(vaultId), let file = try? vaultFile(vaultId) {
+            let held = AccountCrypto.vaultKeyId(vaultId, file.vaultKey)
+            if !keys.contains(held) { keys.append(held) }
+            if held == keys.last { generation = file.generation }
+        }
+        return (generation, keys)
+    }
+
+    /// Is `key` one this vault had before? By its place in the list, and by
+    /// its generation: a lower one is only taken with the very key that was
+    /// last held (a vault put on a server again starts at 0 with it).
+    func keyIsOld(_ vaultId: String, _ key: Data, _ generation: Int) -> Bool {
+        let seen = keysSeen(vaultId)
+        let offered = AccountCrypto.vaultKeyId(vaultId, key)
+        if seen.keys.dropLast().contains(offered) { return true }
+        return !seen.keys.isEmpty && offered != seen.keys.last && generation < seen.generation
+    }
+
+    private static func seenRecord(_ generation: Int, _ keys: [String]) -> JSON {
+        .object([("generation", .int(Int64(generation))), ("keys", .array(keys.map { .string($0) }))])
+    }
+
+    /// info["vault_keys_seen"] with what is held of this vault now, and with `key` as its newest.
+    private func withKeySeen(_ vaultId: String, _ key: Data? = nil, _ generation: Int = 0) -> JSON {
+        var seen = keysSeen(vaultId)
+        if let key {
+            let offered = AccountCrypto.vaultKeyId(vaultId, key)
+            if !seen.keys.contains(offered) { seen.keys.append(offered) }
+            seen.generation = generation
+        }
+        return (info.obj("vault_keys_seen") ?? .emptyObject).with((vaultId, Self.seenRecord(seen.generation, seen.keys)))
     }
 
     public func needsNewerApp(_ vaultId: String?) -> Bool { tooNew.map[vaultId ?? personalId] != nil }
@@ -662,7 +846,17 @@ public final class Account {
         return extra.keys.contains { id in id != exceptId && extra[id]?.text("name")?.lowercased() == wanted }
     }
 
-    private func writeVaults(_ extra: JSON) throws { try writeInfo(info.with(("vaults", extra))) }
+    private func writeVaults(_ extra: JSON, _ keysSeen: JSON? = nil) throws {
+        var fresh = info.with(("vaults", extra))
+        if let keysSeen { fresh = fresh.with(("vault_keys_seen", keysSeen)) }
+        try writeInfo(fresh)
+    }
+
+    /// The record of a vault made here.
+    private func ownRecord(_ name: String, _ wrapped: String) -> JSON {
+        .object([("name", .string(name)), ("wrapped_key", .string(wrapped)), ("created_at", .string(Disk.utcNow())),
+                 ("on_server", .bool(false)), ("key_signer", .string(username)), ("was_owner", .bool(true))])
+    }
 
     /// A further vault, empty, made on this device; its key wrapped to this account.
     @discardableResult
@@ -675,22 +869,51 @@ public final class Account {
         let wrapped = try wrapForSelf(key, id)
         let made = VaultFile(folder, id, key, clean, false)
         try made.save(Entries.emptyVault())
-        try writeVaults(extra().with((made.hex, .object([
-            ("name", .string(clean)), ("wrapped_key", .string(wrapped)), ("created_at", .string(Disk.utcNow())),
-            ("on_server", .bool(false)), ("key_signer", .string(username)),
-        ]))))
+        try writeVaults(extra().with((made.hex, ownRecord(clean, wrapped))), withKeySeen(made.hex, key))
         vaultKeys[made.hex] = key
+        return made
+    }
+
+    /// This phone's copy of a vault as a new vault: a new id, a new key, the
+    /// same name and entries. For a vault whose id the server has for another
+    /// one. Its entries get new ids too (the other vault may have the same),
+    /// and the change log stays behind: its lines are signed for the old vault.
+    func renewVault(_ vaultId: String) throws -> VaultFile {
+        try requireNames()
+        if !extra().has(vaultId) { throw ValueError("That vault cannot be put on the server again.") }
+        let old = try vaultFile(vaultId)
+        let data = try old.load().copy()
+        for key in ["changes", "change_seals"] { data.remove(key) }
+        data["accounts"] = PyList(Entries.accountsOf(data).map { entry -> Any? in
+            let copy = entry.copy()
+            copy["id"] = Entries.newId()
+            copy.remove(Entries.MOVED_KEY)
+            return copy
+        })
+        let id = AccountCrypto.newVaultId()
+        let key = AccountCrypto.newVaultKey()
+        let made = VaultFile(folder, id, key, old.name, false)
+        try made.save(data)
+        try writeVaults(extra().without(vaultId).with((made.hex, ownRecord(old.name, try wrapForSelf(key, id)))),
+                        withKeySeen(made.hex, key))
+        vaultKeys[made.hex] = key
+        vaultKeys[vaultId] = nil
+        old.removeFiles()
         return made
     }
 
     /// A vault the server holds for this account that this device does not
     /// have yet. Its key must open with this account's and its name with the
-    /// vault's key, or nothing is written.
+    /// vault's key, or nothing is written. OldKey for a key the vault had before.
     @discardableResult
     public func adoptVault(_ vaultId: String, _ wrappedKey: String, _ sealedName: String,
                            role: String = AccountStore.ROLE_OWNER, keyGeneration: Int = 0, members: Int = 1) throws -> VaultFile {
+        if !AccountStore.validVaultId(vaultId) || vaultIds().contains(vaultId) {
+            throw ValueError("its id is not one for a new vault")
+        }
         let raw = try vaultId.fromHex()
         let key = try AccountCrypto.unwrapKey(keyset, wrapped: wrappedKey, vaultId: raw, member: username)
+        if keyIsOld(vaultId, key, keyGeneration) { throw OldKey("it is an old key of that vault") }
         let base = try AccountStore.cleanVaultName(try AccountCrypto.openVaultName(vaultKey: key, vaultId: raw, sealed: sealedName))
         var name = base
         var n = 2
@@ -699,22 +922,26 @@ public final class Account {
             ("name", .string(name)), ("wrapped_key", .string(wrappedKey)), ("created_at", .string(Disk.utcNow())),
             ("on_server", .bool(true)),
             ("role", .string(AccountStore.ROLES.contains(role) ? role : AccountStore.ROLE_OWNER)),
+            ("was_owner", .bool(role != AccountStore.ROLE_EDITOR && role != AccountStore.ROLE_READER)),
             ("key_generation", .int(Int64(keyGeneration))), ("members", .int(Int64(max(1, members)))),
-        ]))))
+        ]))), withKeySeen(vaultId, key, keyGeneration))
         vaultKeys[vaultId] = key
         return try vaultFile(vaultId)
     }
 
-    /// The vault has a new key: take it, and put this device's copy under it.
+    /// The vault has a new key: take it, and put this device's copy under it. OldKey, and nothing changed, for a key
+    /// the vault had before.
     public func rekeyVault(_ vaultId: String, _ wrappedKey: String, _ generation: Int) throws {
         if vaultId == personalId || !extra().has(vaultId) { throw ValueError("That vault has no key to change.") }
         let newKey = try AccountCrypto.unwrapKey(keyset, wrapped: wrappedKey, vaultId: try vaultId.fromHex(), member: username)
+        if keyIsOld(vaultId, newKey, generation) { throw OldKey("it is an old key of that vault") }
         let old = try vaultFile(vaultId)
         let data = old.hasFile ? try? old.load() : nil
         let base = old.loadBase()
         // What each member's copy of the old key was is no longer known.
         try writeVaults(extra().with((vaultId, vaultRecord(vaultId).with(
-            ("wrapped_key", .string(wrappedKey)), ("key_generation", .int(Int64(generation)))).without("wrap_kinds"))))
+            ("wrapped_key", .string(wrappedKey)), ("key_generation", .int(Int64(generation)))).without("wrap_kinds"))),
+                        withKeySeen(vaultId, newKey, generation))
         vaultKeys[vaultId] = newKey
         let new = try vaultFile(vaultId)
         if let data { try new.save(data) } else { old.removeFiles() }
@@ -734,15 +961,20 @@ public final class Account {
                                                            ("rename_pending", .bool(pending && record.flag("on_server")))))))
     }
 
+    /// Set flags of a vault's record. An owner's vault stays marked `was_owner` whatever the role becomes.
     public func markVault(_ vaultId: String, _ flags: (String, JSON)...) throws {
         if !extra().has(vaultId) { return }
-        try writeVaults(extra().with((vaultId, vaultRecord(vaultId).with(flags))))
+        var record = vaultRecord(vaultId)
+        if wasOwner(vaultId) || flags.contains(where: { $0.0 == "role" && $0.1.stringValue == AccountStore.ROLE_OWNER }) {
+            record = record.with(("was_owner", .bool(true)))
+        }
+        try writeVaults(extra().with((vaultId, record.with(flags))))
     }
 
     public func deleteVault(_ vaultId: String) throws {
         if vaultId == personalId || !extra().has(vaultId) { throw ValueError("That vault cannot be deleted.") }
         let target = try vaultFile(vaultId)
-        try writeVaults(extra().without(vaultId))
+        try writeVaults(extra().without(vaultId), withKeySeen(vaultId))      // the keys it had stay known: keyIsOld
         vaultKeys[vaultId] = nil
         if !store.readOnly { target.removeFiles() }
     }
@@ -771,8 +1003,14 @@ public final class Account {
         var fresh = info.with(("server", after.map { .object([("url", .string($0)), ("ca_file", .string(caFile))]) } ?? .null))
         if after != before && !Servers.same(after, before) {
             let serverOnly: Set<String> = ["on_server", "gone_from_server", "rename_pending", "role", "key_generation", "members",
-                                           "wrap_kinds"]
+                                           "wrap_kinds", "id_taken", "confirmed_members", "check_members"]
+            // (The same name there is another person's account, so nobody is confirmed as a member. The keys the
+            // vaults had stay known; the generations were that server's.)
             let extra = extra()
+            let known = info.obj("vault_keys_seen")?.keys ?? []
+            fresh = fresh.with(("vault_keys_seen", .object((known + extra.keys.filter { !known.contains($0) }).map { id in
+                (id, Self.seenRecord(0, keysSeen(id).keys))
+            })))
             fresh = fresh.with(("vaults", .object(extra.keys.map { id in
                 (id, .object((extra[id]?.objectValue ?? []).filter { !serverOnly.contains($0.0) }))
             }))).without("pq_published").without("pq_keys_seen")     // that server had the PQ keys
@@ -801,13 +1039,27 @@ public final class Account {
                                                  sealedKeyset: sealed)) != nil
     }
 
+    /// A new recovery copy made on this phone (a new phrase); the old copy is replaced, not kept.
     public func setRecovery(_ sealedRecovery: String) throws {
         try store.requireWritable()
-        try Disk.writeText(try store.path(username, AccountStore.RECOVERY_FILE), sealedRecovery)
+        let kept = try store.replaceRecovery(username, info, sealedRecovery,
+                                             try AccountCrypto.signRecovery(keyset, username, sealedRecovery))
+        if !namesDamaged { try writeInfo(kept) }
     }
 
+    /// The recovery copy the server has, as far as it can be believed (AccountStore.receiveRecovery).
+    func takeRecovery(_ sealedRecovery: String?, _ signature: String?) throws {
+        try store.requireWritable()
+        let kept = try store.receiveRecovery(username, keyset, info, sealedRecovery, signature)
+        if kept.dumps() != info.dumps() { try writeInfo(kept) }
+    }
+
+    /// The sealed keyset and recovery copy, as stored, and the account's signature on the copy ("" when this phone
+    /// cannot vouch for it).
     public func sealedFiles() throws -> [String: String] {
-        ["keyset": try Disk.readText(try store.path(username, AccountStore.KEYSET_FILE)),
-         "recovery": try Disk.readText(try store.path(username, AccountStore.RECOVERY_FILE))]
+        let recovery = store.readOptional(username, AccountStore.RECOVERY_FILE)
+        let signature = info.text("recovery_sig") ?? ""
+        return ["keyset": try Disk.readText(try store.path(username, AccountStore.KEYSET_FILE)), "recovery": recovery,
+                "recovery_sig": AccountCrypto.recoverySigned(keyset, username, recovery, signature) ? signature : ""]
     }
 }

@@ -55,17 +55,22 @@ public enum Recovery {
                     ("login_key", .string(AccountCrypto.b64(loginKey))),
                     ("keyset", .string(sealedKeyset)),
                     ("recovery", .string(sealedRecovery)),
+                    ("recovery_sig", .string(try AccountCrypto.signRecovery(opened.keyset, username, sealedRecovery))),
                 ]))
                 // The server holds the new keys; this phone takes them from there as a sign-in does.
+                let account: Account
                 do {
-                    return try AccountSync.signIn(store, url, ca, username, password, secretKeyText).account
+                    account = try AccountSync.signIn(store, url, ca, username, password, secretKeyText).account
                 } catch {
                     throw SyncError("The account was recovered on the server, but this phone could not sign in " +
                                     "afterwards (\(messageOf(error))). Use \u{201C}Sign in from a server\u{201D} with the " +
                                     "new master password and the new Emergency Kit.")
                 }
+                // Made here, whether or not the server keeps its signature: the copy of the old phrase goes.
+                try account.setRecovery(sealedRecovery)
+                return account
             }
-            try store.replaceKeys(username, sealedKeyset, sealedRecovery, secret, password)
+            try store.replaceKeys(username, opened.keyset, sealedKeyset, sealedRecovery, secret, password)
             return try store.unlock(username, password)
         }
     }
@@ -78,11 +83,11 @@ public enum Recovery {
         var name = Py.strip(username)
         if name.isEmpty { throw ValueError("Enter the account name.") }
         _ = try AccountCrypto.phraseToEntropy(phrase)                      // typos first, offline
-        let sealed: String
+        let sealed: String?                                                // nil: this phone's own (recoverHere)
         let server: JSON?
         let local: Bool
         if store.accountExists(name) {
-            sealed = try store.readRecoveryCopy(name)
+            sealed = nil
             let s = try store.readAnyInfo(name).obj("server")
             server = (s?.text("url") ?? "").isEmpty ? nil : s
             local = true
@@ -101,14 +106,15 @@ public enum Recovery {
                 throw SyncError("This server cannot recover accounts yet: it needs SecretSpace Server 2.0.0 or newer.")
             }
             let reply = try remote.recoveryCopy(name)
-            if let given = reply.text("username"), !given.isEmpty { name = given }
+            name = try AccountSync.sameName(name, reply)
             sealed = reply.text("recovery") ?? ""
             server = .object([("url", .string(String(address))), ("ca_file", .string(caFile))])
             local = false
         }
         let keyset: Keyset
         do {
-            keyset = try AccountCrypto.recoverAccount(username: name, phrase: phrase, sealedRecovery: sealed)
+            keyset = try sealed.map { try AccountCrypto.recoverAccount(username: name, phrase: phrase, sealedRecovery: $0) }
+                ?? store.recoverHere(name, phrase)
         } catch let e as CryptoError {
             guard local, let server else { throw e }
             // The phrase may have been changed on another device: the server has the newest copy.
@@ -152,7 +158,7 @@ public enum Recovery {
                     throw SyncError("The server cannot take a new recovery phrase yet: it needs SecretSpace Server 2.0.0 " +
                                     "or newer. Nothing was changed.")
                 }
-                try remote.putRecovery(sealed)
+                try remote.putRecovery(sealed, try AccountCrypto.signRecovery(account.keyset, account.username, sealed))
             }
             try account.setRecovery(sealed)
         }
@@ -191,6 +197,11 @@ public func kitText(_ username: String, _ secretKeyText: String, _ serverUrl: St
 /// A delay after repeated wrong master passwords at the unlock screen (the
 /// PC's lockout.py): a speed bump against someone holding the phone, not a
 /// boundary -- the account files are what the key derivation protects.
+///
+/// Counted on the phone's uptime (Uptime), not on the time of day, which
+/// anyone holding the phone can set forward. A restart starts that clock
+/// again: then only the time since the restart counts, so restarting never
+/// shortens a delay, and no delay is ever longer than the longest one.
 public final class Lockout {
     /// Wrong attempts allowed before any delay.
     public static let FREE_ATTEMPTS = 3
@@ -202,11 +213,11 @@ public final class Lockout {
     }
 
     let file: URL
-    let clock: () -> Int64
+    let uptime: () -> Double
 
-    public init(_ file: URL, clock: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) }) {
+    public init(_ file: URL, uptime: @escaping () -> Double = { Uptime.seconds }) {
         self.file = file
-        self.clock = clock
+        self.uptime = uptime
     }
 
     private func load() -> JSON {
@@ -227,20 +238,38 @@ public final class Lockout {
 
     /// Seconds still to wait, or 0.
     public func remaining(_ username: String) -> Int {
-        guard let until = Self.number(entry(username)?["until"]) else { return 0 }
-        return max(0, Int((until - Double(clock())).rounded()))
+        guard let entry = entry(username) else { return 0 }
+        let longest = Double(Self.penaltyFor(failures(username)))
+        if longest == 0 { return 0 }
+        // A file from before 5.4 has only a time of day, which proves nothing: that delay runs once more, from now.
+        guard let wait = Self.number(entry["wait"]), let at = Self.number(entry["at"]) else {
+            try? write(username, failures(username), Int(longest))
+            return Int(longest)
+        }
+        let now = uptime()
+        let gone = at.isFinite && at <= now ? now - at : now      // later than now: the phone was restarted since
+        let left = max(0, Int(((wait.isFinite ? min(wait, longest) : longest) - gone).rounded(.up)))
+        // Counted from here on, or the delay would start once more when the uptime passes the old `at`.
+        if !(at <= now) { try? write(username, failures(username), left) }
+        return left
     }
 
-    public func failures(_ username: String) -> Int { Self.number(entry(username)?["failures"]).map { Int($0) } ?? 0 }
+    public func failures(_ username: String) -> Int {
+        Self.number(entry(username)?["failures"]).flatMap { Int(exactly: $0.rounded()) } ?? 0
+    }
+
+    private func write(_ username: String, _ failures: Int, _ wait: Int) throws {
+        try Disk.writeText(file, load().with((username, .object([
+            ("failures", .int(Int64(failures))), ("wait", .int(Int64(wait))), ("at", .double(uptime())),
+        ]))).dumps())
+    }
 
     /// A wrong password: returns the seconds of waiting now in force.
     @discardableResult
     public func recordFailure(_ username: String) throws -> Int {
         let failures = failures(username) + 1
         let wait = Self.penaltyFor(failures)
-        try Disk.writeText(file, load().with((username, .object([
-            ("failures", .int(Int64(failures))), ("until", .int(clock() + Int64(wait))),
-        ]))).dumps())
+        try write(username, failures, wait)
         return wait
     }
 

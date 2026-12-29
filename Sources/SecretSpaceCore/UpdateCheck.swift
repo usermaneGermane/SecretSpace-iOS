@@ -79,10 +79,12 @@ public enum UpdateCheck {
         var request = URLRequest(url: URL(string: API_URL)!, timeoutInterval: timeout)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("SecretSpace-update-check", forHTTPHeaderField: "User-Agent")
-        let (data, status, error) = Http.send(request, session: URLSession(configuration: .ephemeral))
+        let session = URLSession(configuration: .ephemeral, delegate: Collector(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, status, error) = Http.send(request, session: session, limit: 2_000_000)
+        if error is Http.TooLarge { throw IOError("GitHub's answer is too large") }
         if let error { throw IOError("could not reach GitHub (\(error.localizedDescription))") }
         if status != 200 { throw IOError("GitHub answered \(status)") }
-        if data.count > 2_000_000 { throw IOError("GitHub's answer is too large") }
         return try newest(String(decoding: data, as: UTF8.self))
     }
 }

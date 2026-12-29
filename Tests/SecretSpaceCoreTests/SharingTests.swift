@@ -101,8 +101,9 @@ final class SharingTests: XCTestCase {
         XCTAssertEqual(back.vaultList!.removed, [])
     }
 
-    /// Owner 2026-11-29: a removed member's copy, put back by 0.12, made every Sync fail; now it goes.
-    func testARemovedMembersPutBackCopyGoesAtTheNextSync() throws {
+    /// A removed member's copy, put back by 0.12, once made every Sync fail. Since 5.4 it does not go because the
+    /// server refuses it (any server could say so of any vault): it stays, marked, and stops no sync.
+    func testARemovedMembersPutBackCopyIsKeptAndStopsNoSync() throws {
         try Lab.need()
         let open = try Lab.signIn("dave", tag: "dave-put-back")
         Lab.pc("make_vault", Obj([("who", "bob"), ("name", "Bob's crate"), ("site", "Crate"), ("password", "cr4te")]))
@@ -112,10 +113,14 @@ final class SharingTests: XCTestCase {
         Lab.pc("remove", Obj([("who", "bob"), ("name", "Bob's crate"), ("member", "dave")]))
         try open.putVaultBack(crate)                    // what 0.12's Put back did to the kept copy
         let report = try Lab.sync(open)
-        XCTAssertEqual(report.vaultList!.removed, ["Bob's crate"])
+        XCTAssertEqual(report.vaultList!.gone, ["Bob's crate"])
+        XCTAssertEqual(report.vaultList!.removed, [])
         XCTAssertEqual(report.vaultList!.uploaded, [])
+        XCTAssertEqual(report.failed.count, 0)
+        XCTAssertEqual(sites(Entries.accountsOf(open.data[crate]!)), ["Crate"])
+        XCTAssertTrue(open.vaultStatus(crate).1)
+        XCTAssertEqual(try Lab.sync(open).vaultList!.gone, [])
+        try open.deleteVault(crate)                     // the user's decision
         XCTAssertFalse(open.account.vaultIds().contains(crate))
-        XCTAssertNil(open.data[crate])
-        XCTAssertEqual(try Lab.sync(open).vaultList!.removed, [])
     }
 }

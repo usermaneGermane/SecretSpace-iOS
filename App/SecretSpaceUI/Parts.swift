@@ -62,6 +62,7 @@ public struct Bar<Actions: View>: View {
                 Color.clear.frame(width: Sp.m, height: 1)
             }
             Text(title).font(Typo.heading).foregroundStyle(look.text).lineLimit(1).truncationMode(.tail)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             actions
         }
@@ -320,6 +321,8 @@ public struct RowCard: View {
 /// input colour, a green line while typing in it, a note below.
 /// A secret one has Show / Hide; `revealed` and `toggle` let the caller decide
 /// (the 2FA secret: a saved one asks for the master password first).
+/// No field corrects, suggests, learns or rewrites what is typed: whatever goes
+/// into this app stays out of the keyboard's dictionary and of Writing Tools.
 public struct Field: View {
     @Environment(\.look) private var look
     let label: String
@@ -368,7 +371,8 @@ public struct Field: View {
                     .tint(look.green)
                     .keyboardType(secret ? .default : keyboard)
                     .textInputAutocapitalization(uppercase ? .characters : .never)
-                    .autocorrectionDisabled(secret || keyboard != .default || mono)
+                    .autocorrectionDisabled()
+                    .modifier(NoWritingTools())
                     .accessibilityLabel(label)
                 if secret {
                     Button(shown ? "Hide" : "Show") { if let toggle { toggle() } else { ownShown.toggle() } }
@@ -389,6 +393,117 @@ public struct Field: View {
         .onChange(of: text) { _, new in
             if uppercase && new != new.uppercased() { text = new.uppercased() }
         }
+    }
+}
+
+/// iOS 18's Writing Tools send text away to be rewritten: never offered for what is typed here.
+private struct NoWritingTools: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) { content.writingToolsBehavior(.disabled) } else { content }
+    }
+}
+
+/// Where the recovery words are typed: a secure text field, so iOS uses its
+/// own keyboard (never one from another maker) and learns, suggests and
+/// dictates nothing. It shows dots; the words stand below to be checked,
+/// unless hidden. `single`: one word of the phrase, not all twelve.
+public struct WordsField: View {
+    @Environment(\.look) private var look
+    let label: String, single: Bool, supporting: String?
+    @Binding var text: String
+    @State private var shown = true
+    @State private var focused = false
+
+    public init(_ label: String, text: Binding<String>, single: Bool = false, supporting: String? = nil) {
+        self.label = label
+        _text = text
+        self.single = single
+        self.supporting = supporting
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(Typo.smallBold).foregroundStyle(look.muted)
+            HStack(spacing: Sp.s) {
+                SecureInput(text: $text, focused: $focused, label: label, ink: UIColor(look.text), tint: UIColor(look.green))
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                Button(shown ? "Hide" : "Show") { shown.toggle() }.font(Typo.label).foregroundStyle(look.muted)
+            }
+            .padding(.horizontal, Sp.m)
+            .frame(minHeight: 52)
+            .background(look.input, in: RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
+                .stroke(focused ? look.green : look.border, lineWidth: focused ? 2 : 1))
+            if let supporting { Muted(supporting, Typo.caption) }
+            if shown && !text.isEmpty {
+                if single {
+                    Text(text).font(Typo.mono).foregroundStyle(look.text)
+                } else {
+                    WordGrid(text, color: look.input)
+                }
+            }
+        }
+        .padding(.vertical, Sp.s - 2)
+    }
+}
+
+/// UITextField with secure entry. SwiftUI's SecureField empties itself when
+/// typing goes on after a pause elsewhere, which would lose the words typed so far.
+private struct SecureInput: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    let label: String, ink: UIColor, tint: UIColor
+
+    final class Input: UITextField {
+        override func becomeFirstResponder() -> Bool {
+            let ok = super.becomeFirstResponder()
+            if ok, let kept = text, !kept.isEmpty {
+                text = ""
+                insertText(kept)
+            }
+            return ok
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: SecureInput
+        init(_ parent: SecureInput) { self.parent = parent }
+
+        @objc func changed(_ field: UITextField) {
+            let typed = (field.text ?? "").lowercased()
+            if parent.text != typed { parent.text = typed }
+        }
+        func textFieldDidBeginEditing(_ field: UITextField) { parent.focused = true }
+        func textFieldDidEndEditing(_ field: UITextField) { parent.focused = false }
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            field.resignFirstResponder()
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> Input {
+        let field = Input()
+        field.isSecureTextEntry = true
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.autocapitalizationType = .none
+        field.inlinePredictionType = .no
+        field.textContentType = .oneTimeCode      // else iOS takes it for a password and offers to save the words
+        field.returnKeyType = .done
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ field: Input, context: Context) {
+        context.coordinator.parent = self
+        if (field.text ?? "").lowercased() != text { field.text = text }
+        field.textColor = ink
+        field.tintColor = tint
+        field.accessibilityLabel = label
     }
 }
 
@@ -514,12 +629,17 @@ public struct SwitchRow: View {
 public struct WordGrid: View {
     @Environment(\.look) private var look
     let words: [String]
-    public init(_ phrase: String) { words = phrase.split(separator: " ").map(String.init) }
+    let color: Color?
+    public init(_ phrase: String, color: Color? = nil) {
+        words = phrase.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        self.color = color
+    }
     public var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach([0, 6], id: \.self) { start in
                 VStack(alignment: .leading, spacing: Sp.s) {
-                    ForEach(start..<min(start + 6, words.count), id: \.self) { i in
+                    // the right column takes whatever is typed beyond twelve
+                    ForEach(min(start, words.count)..<(start == 0 ? min(6, words.count) : words.count), id: \.self) { i in
                         HStack(spacing: Sp.s) {
                             Text("\(i + 1)").font(Typo.caption).foregroundStyle(look.muted).frame(width: 22, alignment: .trailing)
                             Text(words[i]).font(Typo.mono).foregroundStyle(look.text).lineLimit(1).fixedSize()
@@ -530,12 +650,33 @@ public struct WordGrid: View {
             }
         }
         .padding(Sp.l)
-        .background(look.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .background(color ?? look.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 }
 
 /// Text that may break only where a person would: after a dash of a Secret Key, between groups.
 public func breakAtDashes(_ text: String) -> String { text.replacingOccurrences(of: "-", with: "-\u{200B}") }
+
+/// A dialog's title, never cut off: on one line, a little smaller when that is
+/// what it takes; a longer one (a vault's name in it) goes on over more lines.
+/// (With the keyboard up a plain Text gave its second line away for "…".)
+struct DialogTitle: View {
+    @Environment(\.look) private var look
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(title).font(Typo.heading).lineLimit(1)
+            Text(title).font(Typo.s(18, bold: true)).lineLimit(1)
+            Text(title).font(Typo.s(17, bold: true)).lineLimit(1)
+            Text(title).font(Typo.heading).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(look.text)
+        .layoutPriority(1)
+    }
+}
 
 // ---------------------------------------------------------------------- dialogs
 /// A dialog in the desktop's look (Android's AlertDialog with the card colour
@@ -559,7 +700,7 @@ public struct DialogBox<Content: View, Buttons: View>: View {
         ZStack {
             look.scrim.ignoresSafeArea().onTapGesture { dismiss?() }
             VStack(alignment: .leading, spacing: Sp.m) {
-                Text(title).font(Typo.heading).foregroundStyle(look.text)
+                DialogTitle(title)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) { content }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -624,6 +765,33 @@ public struct ConfirmDialog: View {
         } buttons: {
             QuietButton("Cancel", action: dismiss)
             if danger { DangerButton(action, action: yes) } else { MainButton(action, action: yes) }
+        }
+    }
+}
+
+/// Asks for the master password before something that shows or writes a secret of the whole account.
+/// The caller closes it once the password was right.
+public struct PasswordDialog: View {
+    @Environment(\.look) private var look
+    let title: String, text: String, action: String, busy: Bool, dismiss: () -> Void, go: (String) -> Void
+    @State private var password = ""
+    public init(_ title: String, text: String, action: String, busy: Bool, dismiss: @escaping () -> Void,
+                go: @escaping (String) -> Void) {
+        self.title = title; self.text = text; self.action = action; self.busy = busy; self.dismiss = dismiss; self.go = go
+    }
+    public var body: some View {
+        DialogBox(title, dismiss: dismiss) {
+            Text(text).font(Typo.body).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
+            Gap(Sp.s)
+            Field("Master password", text: $password, secret: true)
+        } buttons: {
+            QuietButton("Cancel", action: dismiss)
+            MainButton(action) {
+                let typed = password
+                password = ""
+                go(typed)
+            }
+            .disabled(busy || password.isEmpty)
         }
     }
 }

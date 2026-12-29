@@ -15,14 +15,17 @@ typedef struct {
     char error[256];          // libcurl's words for a failure
     unsigned char *body;      // the answer (free with ss_http_free)
     size_t body_len;
+    size_t max_body;          // more than this is not read ...
+    int too_large;            // ... and then this is 1
 } ss_http_result;
 
 // 1 when libcurl could be opened.
 int ss_http_available(void);
 
 // 0 when an answer arrived (any status), else the CURLcode (or -1: no libcurl).
+// An answer longer than `max_body` bytes is not read to its end: too_large is 1.
 int ss_http_request(const char *method, const char *url, const char *const *headers, int header_count,
-                    const unsigned char *body, size_t body_len, const char *ca_file, long timeout_ms,
+                    const unsigned char *body, size_t body_len, const char *ca_file, long timeout_ms, size_t max_body,
                     ss_http_result *out);
 
 void ss_http_free(ss_http_result *r);

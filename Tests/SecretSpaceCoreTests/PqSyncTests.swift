@@ -211,7 +211,8 @@ final class PqSyncTests: XCTestCase {
         XCTAssertFalse(again.verified)
     }
 
-    /// A contact first seen without PQ keys who has them later: a Change key remembers them, still checked.
+    /// A contact first seen without PQ keys who has them later is no change of keys -- but the fingerprint is another
+    /// one now, so since 5.4 a new key waits until they are confirmed with it.
     func testAKnownContactsNewPqKeysAreNotedNotAChange() throws {
         let a = try phone("ipqa8n")
         pcAccount("ipqb8n", pq: true)
@@ -220,6 +221,8 @@ final class PqSyncTests: XCTestCase {
         XCTAssertNil(a.account.contact("ipqb8n")!.mlkemPublic)
         XCTAssertTrue(a.account.contact("ipqb8n")!.verified)
         XCTAssertEqual(try a.lookUp("ipqb8n").status, "known", "some where there were none is not a change")
+        XCTAssertEqual(assertThrows(MembersNotConfirmed.self) { try a.changeKey(vault) }?.names, ["ipqb8n"])
+        for check in try a.membersToCheck(vault) { try a.confirmMember(vault, check.keys!) }
         try a.changeKey(vault)
         let seen = a.account.contact("ipqb8n")!
         XCTAssertNotNil(seen.mlkemPublic)

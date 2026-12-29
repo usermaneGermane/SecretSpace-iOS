@@ -106,6 +106,7 @@ public final class NewAccount {
             ("login_key", .string(AccountCrypto.b64(loginKey))),
             ("keyset", .string(sealedKeyset)),
             ("recovery", .string(sealedRecovery)),
+            ("recovery_sig", .string(try AccountCrypto.signRecovery(keyset, username, sealedRecovery))),
             ("public_key", .string(AccountCrypto.b64(try AccountCrypto.publicKeyOf(keyset)))),
             ("signing_key", .string(AccountCrypto.b64(try AccountCrypto.signingKeyOf(keyset)))),
             ("recovery_proof", .string(AccountCrypto.b64(try AccountCrypto.recoveryProof(keyset)))),
@@ -148,6 +149,7 @@ public final class NewAccount {
                 ("secret_key", try store.secrets.protect(secret, username: username, password: password)),
                 ("server", server),
                 ("fingerprints_seen", .emptyObject),
+                ("recovery_sig", .string(try AccountCrypto.signRecovery(keyset, username, sealedRecovery))),
             ])
             try Disk.writeText(folder.appendingPathComponent(AccountStore.KEYSET_FILE), sealedKeyset)
             try Disk.writeText(folder.appendingPathComponent(AccountStore.RECOVERY_FILE), sealedRecovery)

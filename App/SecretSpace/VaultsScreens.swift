@@ -71,6 +71,7 @@ struct VaultsScreen: View {
     @ViewBuilder private func button(_ action: AppModel.VaultAction, _ v: OpenAccount.VaultInfo) -> some View {
         switch action {
         case .open: LinkButton("Open") { model.openVault(v.id) }
+        case .checkMembers: LinkButton("Check members") { model.showMembers(v.id) }
         case .activity: LinkButton("Activity") { model.screen = .activity(vaultId: v.id) }
         // Always there, as the PC's Members button: when it cannot be shared yet it says why.
         case .members(let label): LinkButton(label) { model.showMembers(v.id) }
@@ -122,7 +123,7 @@ private struct NameDialog: View {
 }
 
 /// As on the PC: what goes, where, for whom; the master password confirms it.
-private struct DeleteVaultDialog: View {
+struct DeleteVaultDialog: View {
     let model: AppModel
     let vaultId: String, name: String
     let dismiss: () -> Void
@@ -158,7 +159,9 @@ struct MembersScreen: View {
     }
 
     var body: some View {
-        if let open = model.open {
+        if let checks = members.checks {
+            CheckMembersView(model: model, members: members, checks: checks)
+        } else if let open = model.open {
             Page(members.title, back: { model.screen = .vaults }) {
                 PageBody {
                     Muted(members.intro)
@@ -180,6 +183,16 @@ struct MembersScreen: View {
                               Typo.caption)
                     }
                     Gap()
+                    if members.mustCheck {
+                        Card {
+                            Text(MembersModel.checkTitle).font(Typo.bodyBold).foregroundStyle(look.warn)
+                            Gap(Sp.xs)
+                            Muted("Someone here was not confirmed for this vault on this phone. It gets no new key before.")
+                            Gap(Sp.s)
+                            MainButton("Check members", wide: true) { members.startCheck() }.disabled(model.busy != nil)
+                        }
+                        Gap()
+                    }
                     if let list = members.members {
                         SectionLabel(members.countText)
                         ForEach(list, id: \.username) { m in
@@ -234,6 +247,76 @@ struct MembersScreen: View {
     }
 }
 
+/// "Check the members of this vault": each other member with the fingerprint of the keys the server gives for them,
+/// to confirm or to take out. No new key goes to anyone who is not confirmed here.
+private struct CheckMembersView: View {
+    let model: AppModel
+    let members: MembersModel
+    let checks: [AccountSync.MemberCheck]
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Page(MembersModel.checkTitle, back: { members.closeCheck() }) {
+            PageBody {
+                Text("“\(members.name)”").font(Typo.bodyBold).foregroundStyle(look.text)
+                Gap(Sp.xs)
+                Muted(MembersModel.checkText)
+                Gap()
+                if checks.isEmpty { Muted("Nobody else is in this vault.", Typo.body) }
+                ForEach(checks, id: \.username) { m in
+                    card(m).padding(.bottom, Sp.s)
+                }
+                Gap()
+                if members.leaving.isEmpty {
+                    MainButton(members.checkAction, wide: true) { members.finishCheck() }
+                        .disabled(!members.checkDone || model.busy != nil)
+                } else {
+                    DangerButton(members.checkAction, wide: true) { members.finishCheck() }
+                        .disabled(!members.checkDone || model.busy != nil)
+                }
+                if !members.checkDone {
+                    Gap(Sp.xs)
+                    Muted("Confirm or remove everyone first.", Typo.caption)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func card(_ m: AccountSync.MemberCheck) -> some View {
+        let leaving = members.leaving.contains(m.username)
+        Card {
+            HStack(spacing: Sp.m) {
+                Avatar(m.username, size: 40)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(m.username).font(Typo.bodyBold).foregroundStyle(look.text)
+                    Text(MembersModel.roleLabel(m.role) + "  ·  " +
+                         (leaving ? "will be removed" : m.confirmed ? "confirmed" : "not confirmed"))
+                        .font(Typo.small)
+                        .foregroundStyle(leaving ? look.danger : m.confirmed ? look.green : look.warn)
+                }
+            }
+            Gap(Sp.s)
+            if let keys = m.keys {
+                if keys.status == "changed" {
+                    Text("The server now gives DIFFERENT keys for \(m.username) than this phone has seen before. Confirm " +
+                         "only if \(m.username) reads you exactly this fingerprint.")
+                        .font(Typo.small).foregroundStyle(look.danger).fixedSize(horizontal: false, vertical: true)
+                    Gap(Sp.s)
+                }
+                SectionLabel("Fingerprint")
+                Text(keys.fingerprint).font(Typo.mono).foregroundStyle(look.text)
+            } else {
+                Text(m.problem).font(Typo.small).foregroundStyle(look.warn).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 0) {
+                if !m.confirmed && !leaving && m.keys != nil { LinkButton("It matches") { members.confirmMember(m.username) } }
+                LinkButton(leaving ? "Keep" : "Remove", muted: true) { members.toggleLeaving(m.username) }
+            }
+            .disabled(model.busy != nil)
+        }
+    }
+}
+
 private struct MemberCard: View {
     let member: AccountSync.Member
     let owner: Bool
@@ -241,7 +324,7 @@ private struct MemberCard: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        let (detail, warning) = MembersModel.detail(member)
+        let (detail, warning) = MembersModel.detail(member, owner: owner)
         Card {
             HStack(spacing: Sp.m) {
                 Avatar(member.username, size: 40)
@@ -252,7 +335,7 @@ private struct MemberCard: View {
             }
             if !member.me && (!member.verified || owner) {
                 HStack(spacing: 0) {
-                    if !member.verified { LinkButton("Check", action: check) }
+                    if !member.verified || (owner && !member.confirmed) { LinkButton("Check", action: check) }
                     if owner {
                         LinkButton("Change role", action: role)
                         LinkButton("Remove", muted: true, action: remove)

@@ -53,9 +53,10 @@ final class RecoveryTests: XCTestCase {
     }
 
     func testWrongPasswordsCostTime() throws {
-        final class Clock: @unchecked Sendable { var now: Int64 = 1_000 }
+        final class Clock: @unchecked Sendable { var now = 1_000.0 }
         let clock = Clock()
-        let lock = Lockout(tempDir("lock").appendingPathComponent("unlock_failures.json"), clock: { clock.now })
+        let file = tempDir("lock").appendingPathComponent("unlock_failures.json")
+        let lock = Lockout(file, uptime: { clock.now })
         XCTAssertEqual((1...8).map { Lockout.penaltyFor($0) }, [0, 0, 0, 5, 15, 60, 300, 300])
         for _ in 0..<3 { XCTAssertEqual(try lock.recordFailure("dana"), 0) }
         XCTAssertEqual(lock.remaining("dana"), 0)
@@ -68,6 +69,43 @@ final class RecoveryTests: XCTestCase {
         try lock.reset("dana")
         XCTAssertEqual(lock.remaining("dana"), 0)
         XCTAssertEqual(lock.failures("dana"), 0)
+
+        // the phone restarts during a delay: its clock starts again, and only the time since then counts
+        for _ in 0..<7 { try lock.recordFailure("dana") }
+        XCTAssertEqual(lock.remaining("dana"), 300)
+        clock.now += 100
+        XCTAssertEqual(lock.remaining("dana"), 200)
+        clock.now = 20
+        XCTAssertEqual(lock.remaining("dana"), 280, "a restart shortens nothing")
+        clock.now = 300
+        XCTAssertEqual(lock.remaining("dana"), 0, "and never makes it longer than the delay itself")
+        clock.now = 1_110
+        XCTAssertEqual(lock.remaining("dana"), 0, "also when the uptime passes the moment of the last wrong try")
+
+        // values that cannot be, and a file from before 5.4 (a time of day): the delay runs, once, never for ever
+        for entry in [#"{"failures": 7, "wait": 1e300, "at": 300}"#, #"{"failures": 7, "until": 1}"#,
+                      #"{"failures": 7, "until": 99999999999}"#] {
+            clock.now = 300
+            try Disk.writeText(file, #"{"dana": "# + entry + "}")
+            XCTAssertEqual(lock.remaining("dana"), 300, entry)
+            clock.now += 299
+            XCTAssertEqual(lock.remaining("dana"), 1, entry)
+            clock.now += 1
+            XCTAssertEqual(lock.remaining("dana"), 0, entry)
+        }
+        XCTAssertGreaterThan(Uptime.seconds, 0)
+        XCTAssertLessThan(Uptime.seconds, Date().timeIntervalSince1970 / 2, "not the time of day")
+    }
+
+    func testWhichAddressesAreUnencrypted() {
+        for url in ["http://10.10.10.3:59872", " HTTP://nas.local/ ", "http://127.evil.example", "http://localhost.evil.example",
+                    "http://localhost@evil.example", "http://127.0.0.1.evil.example", "http://[fe80::1]:1", "http:// bad host"] {
+            XCTAssertTrue(Servers.isPlainRemote(url), url)
+        }
+        for url in ["https://10.10.10.3", "HTTPS://nas", "http://localhost:8080", "http://127.0.0.1:59872", "http://[::1]:1",
+                    "", "nas.local"] {
+            XCTAssertFalse(Servers.isPlainRemote(url), url)
+        }
     }
 
     // ------------------------------------------------------------------ with the lab server
