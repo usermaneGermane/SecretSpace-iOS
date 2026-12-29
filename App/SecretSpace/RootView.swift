@@ -37,6 +37,13 @@ struct RootView: View {
         }
         .overlay(alignment: .bottom) { Toast(model: model) }
         .overlay { if let question = model.question { ConflictDialog(model: model, question: question) } }
+        .overlay {
+            // The server says that it does not know this account's login any more: only the user can find out why.
+            if model.loginQuestion != nil {
+                ConfirmDialog(LoginQuestion.title, text: LoginQuestion.text, action: LoginQuestion.yes, danger: true,
+                              dismiss: { model.answerLogin(registerAgain: false) }) { model.answerLogin(registerAgain: true) }
+            }
+        }
         .overlay { if let detail = model.serverAway { ServerAwayDialog(model: model, detail: detail) } }
         .overlay { if let trouble = model.syncTrouble { SyncTroubleDialog(model: model, trouble: trouble) } }
     }

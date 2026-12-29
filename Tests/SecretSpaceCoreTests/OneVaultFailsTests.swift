@@ -16,10 +16,11 @@ final class OneVaultFailsTests: XCTestCase {
         }
 
         override func request(_ method: String, _ path: String, _ body: JSON? = nil,
-                              headers: [String: String] = [:]) throws -> JSON {
+                              headers: [String: String] = [:],
+                              signed: SignedBody? = nil) throws -> JSON {
             sent.append("\(method) \(path)")
             if let e = fails(method, path) { throw e }
-            return try super.request(method, path, body, headers: headers)
+            return try super.request(method, path, body, headers: headers, signed: signed)
         }
     }
 

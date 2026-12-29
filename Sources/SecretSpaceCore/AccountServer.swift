@@ -33,6 +33,20 @@ public final class ServerUnreachable: SyncError, @unchecked Sendable {
 public final class LoginFailed: SyncError, @unchecked Sendable {
     public override var endsSync: Bool { true }
 }
+/// The server says it has never seen this account's login signature, though
+/// this phone knows it has. It is not handed in again unasked: that is what a
+/// server would say to get back to the login of 5.x. The honest cause is a
+/// backup from before 6.0 that was put back; then the user says so
+/// (`registerAgain`).
+public final class LoginForgotten: SyncError, @unchecked Sendable {
+    public override var endsSync: Bool { true }
+    public init() {
+        super.init("This server does not know this account's login any more, though it knew it before. Nothing was " +
+                   "changed. Press Sync in the app: it says what that can mean and what you can do.")
+    }
+}
+/// A signed request has to be made anew: its one-time number is too old or was used.
+public final class SignAgain: SyncError, @unchecked Sendable {}
 public final class KeyNotTrusted: SyncError, @unchecked Sendable {}
 public final class KeyChanged: SyncError, @unchecked Sendable {}
 /// A new vault key was to go to members this user never gave access to on
@@ -157,6 +171,13 @@ final class PinnedTrust: Collector, @unchecked Sendable {
     static func load(_ path: String) -> [Data]? {
         guard let raw = FileManager.default.contents(atPath: path), !raw.isEmpty else { return nil }
         let text = String(decoding: raw, as: UTF8.self)
+        guard let found = pemCertificates(text) else { return nil }
+        if found.isEmpty && !text.contains("-----BEGIN") { return [raw] }       // a DER file
+        return found.isEmpty ? nil : found
+    }
+
+    /// The DER certificates in a PEM text, in their order; nil when one is damaged.
+    static func pemCertificates(_ text: String) -> [Data]? {
         var found: [Data] = []
         var rest = Substring(text)
         while let begin = rest.range(of: "-----BEGIN CERTIFICATE-----"),
@@ -166,8 +187,7 @@ final class PinnedTrust: Collector, @unchecked Sendable {
             found.append(der)
             rest = rest[end.upperBound...]
         }
-        if found.isEmpty && !text.contains("-----BEGIN") { found = [raw] }      // a DER file
-        return found.isEmpty ? nil : found
+        return found
     }
 
     /// The same certificates as PEM text (what libcurl reads off Apple platforms).
@@ -193,13 +213,25 @@ final class PinnedTrust: Collector, @unchecked Sendable {
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        // The server's own certificate, given to this device, is the pin: the
-        // certificate the server shows must be exactly that one. Apple's TLS
-        // policy (SecPolicyCreateSSL) is not used: it also enforces the rules
-        // for publicly trusted certificates (at most 398 days valid, and so
-        // on), which a private server's long-lived self-signed certificate
-        // never meets ("... is not standards compliant"). The basic X.509
-        // check still rejects a broken signature or a certificate out of date.
+        if let why = judge(trust).refused {
+            rejected = why
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        } else {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        }
+    }
+
+    /// Whether the certificate shown is believed, and which one it is. For
+    /// URLSession and for the connection of a signed request (NetworkLine).
+    ///
+    /// The server's own certificate, given to this device, is the pin: the
+    /// certificate the server shows must be exactly that one. Apple's TLS
+    /// policy (SecPolicyCreateSSL) is not used: it also enforces the rules
+    /// for publicly trusted certificates (at most 398 days valid, and so
+    /// on), which a private server's long-lived self-signed certificate
+    /// never meets ("... is not standards compliant"). The basic X.509
+    /// check still rejects a broken signature or a certificate out of date.
+    func judge(_ trust: SecTrust) -> (leaf: Data?, refused: String?) {
         let anchors = certificates.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
         let shown = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
         let leaf = shown.map { SecCertificateCopyData($0) as Data }
@@ -207,17 +239,9 @@ final class PinnedTrust: Collector, @unchecked Sendable {
         SecTrustSetAnchorCertificates(trust, anchors as CFArray)
         SecTrustSetAnchorCertificatesOnly(trust, true)
         var error: CFError?
-        guard let leaf, certificates.contains(leaf) else {
-            rejected = "not the server's certificate"
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        if SecTrustEvaluateWithError(trust, &error) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } else {
-            rejected = error.map { CFErrorCopyDescription($0) as String } ?? "not the server's certificate"
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
+        guard let leaf, certificates.contains(leaf) else { return (leaf, "not the server's certificate") }
+        if SecTrustEvaluateWithError(trust, &error) { return (leaf, nil) }
+        return (leaf, error.map { CFErrorCopyDescription($0) as String } ?? "not the server's certificate")
     }
     #endif
 }
@@ -229,7 +253,9 @@ final class PinnedTrust: Collector, @unchecked Sendable {
 /// certificate is trusted, never the system's list. On Apple platforms the
 /// request goes through URLSession, whose delegate checks the server against
 /// it (the server must show exactly that certificate, valid by date and
-/// signature; Apple's public-certificate rules are not applied).
+/// signature; Apple's public-certificate rules are not applied). A request
+/// that is signed for the connection it goes over has one of its own
+/// (SignedRequest).
 /// Elsewhere (Linux, where the tests run) FoundationNetworking has no trust
 /// delegate and no way to give it a certificate, so the request goes through
 /// libcurl itself (CCurlShim) with the file as its only CA.
@@ -254,8 +280,14 @@ open class AccountServer {
     /// keys, each with its ML-DSA signature (DESIGN-PQC.md §14). This version
     /// writes nothing else, so it needs that server (`MIN_SERVER`).
     public static let FEATURE_PQ_ONLY = "pq-only"
+    /// ... and of SecretSpace Server 6.0, where a login is signed for the
+    /// server it is made to (DESIGN-SEC-6.0.md). This version logs in no
+    /// other way.
+    public static let FEATURE_LOGIN_SIG = "login-sig"
+    /// What this version needs of a server; one without is too old.
+    static let NEEDED = [FEATURE_FORMAT_2, FEATURE_PQ_ONLY, FEATURE_LOGIN_SIG]
     /// This version syncs with nothing older (a test checks).
-    public static let MIN_SERVER = "5.0.0"
+    public static let MIN_SERVER = "6.0.0"
     public static let CLIENT_HEADER = "X-SecretSpace-Client"
 
     /// A name in a path: everything but A-Z a-z 0-9 - . _ ~ percent-encoded.
@@ -270,6 +302,31 @@ open class AccountServer {
             }
         }
         return out
+    }
+
+    /// Where an address leads: the scheme, the host as it is asked for (small
+    /// letters, xn-- for a name with other letters, IPv6 in [ ]) and the port.
+    /// `target` was read by the same parser as every request's address.
+    static func place(of target: URL) throws -> (scheme: String, host: String, port: Int) {
+        let notValid = SyncError("The server's address is not valid. It looks like https://name:port or https://10.0.0.5:port.")
+        guard let scheme = target.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              var host = target.host?.lowercased(), !host.isEmpty else { throw notValid }
+        host = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        let v6 = host.utf8.contains(0x3A)
+        let allowed = Set((v6 ? "0123456789abcdefghijklmnopqrstuvwxyz:.%_~-" : "0123456789abcdefghijklmnopqrstuvwxyz._~-").utf8)
+        let port = target.port ?? (scheme == "https" ? 443 : 80)
+        guard host.utf8.allSatisfy({ allowed.contains($0) }), (1...65535).contains(port) else { throw notValid }
+        return (scheme, v6 ? "[\(host)]" : host, port)
+    }
+
+    /// An address as a signature names it (6.0, the PC's origin_of):
+    /// scheme://host:port, always with the port, and nothing after it.
+    static func originOf(_ url: String) throws -> String {
+        guard let target = URL(string: Py.strip(url)) else {
+            throw SyncError("The server's address is not valid. It looks like https://name:port or https://10.0.0.5:port.")
+        }
+        let (scheme, host, port) = try place(of: target)
+        return "\(scheme)://\(host):\(port)"
     }
 
     public let url: String
@@ -439,32 +496,36 @@ open class AccountServer {
             String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
         if result.too_large != 0 { return .failure(.tooLarge) }
+        if code != 0 { return .failure(Self.curlFailure(code, detail)) }
+        return .success((Int(result.status), result.body.map { Data(bytes: $0, count: result.body_len) } ?? Data()))
+    }
+
+    static func curlFailure(_ code: Int32, _ detail: String) -> Failure {
         switch code {
-        case 0:
-            let data = result.body.map { Data(bytes: $0, count: result.body_len) } ?? Data()
-            return .success((Int(result.status), data))
         case 35:                              // the TLS handshake, not the certificate
-            return .failure(.noTls(detail))
+            return .noTls(detail)
         case 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91:      // TLS and certificates
-            return .failure(.certificate(detail))
+            return .certificate(detail)
         case 5, 6, 7, 28, 45, 52, 55, 56:     // no proxy, no name, no connection, timeout, cut off
-            return .failure(.unreachable(detail))
+            return .unreachable(detail)
         default:
-            return .failure(.other(detail))
+            return .other(detail)
         }
     }
     #endif
 
     /// Calls that are not made with the session (or that end it): a 401 on
     /// them is an answer, not an expired login.
-    static let NO_RELOGIN = ["/v2/login", "/v2/logout", "/v2/prelogin/", "/v2/recovery"]
+    static let NO_RELOGIN = ["/v2/login", "/v2/logout", "/v2/prelogin/", "/v2/recovery", "/v2/challenge"]
 
     /// One call, with the session: what it changes drops what this session
     /// kept about that vault, and a 401 on a session that ended half-way logs
     /// in again once (`relogin`) and sends the call again. A second 401 is an
-    /// answer.
+    /// answer. `signed` stands in for `body` where the body is signed for the
+    /// connection it goes over.
     @discardableResult
-    func request(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:]) throws -> JSON {
+    func request(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:],
+                 signed: SignedBody? = nil) throws -> JSON {
         if method != "GET" && path.hasPrefix("/v2/vaults/") {
             let parts = path.split(separator: "/", omittingEmptySubsequences: false)
             let vaultId = parts.count > 3 ? String(parts[3]) : ""
@@ -476,7 +537,7 @@ open class AccountServer {
             listedKept[vaultId] = nil
         }
         do {
-            return try exchange(method, path, body, headers: headers)
+            return try exchange(method, path, body, headers: headers, signed: signed)
         } catch let e as LoginFailed {
             guard let again = relogin, !token.isEmpty, !Self.NO_RELOGIN.contains(where: { path.hasPrefix($0) }),
                   !(method == "POST" && path == "/v2/accounts") else { throw e }
@@ -485,11 +546,12 @@ open class AccountServer {
             defer { relogin = again }
             try again()
         }
-        return try exchange(method, path, body, headers: headers)
+        return try exchange(method, path, body, headers: headers, signed: signed)
     }
 
     /// One HTTP exchange. Answers are JSON objects.
-    func exchange(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:]) throws -> JSON {
+    func exchange(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:],
+                  signed: SignedBody? = nil) throws -> JSON {
         guard let target = URL(string: url + path), let scheme = target.scheme?.lowercased(),
               scheme == "http" || scheme == "https", target.host != nil else {
             throw SyncError("That is not a server address: \(url)")
@@ -501,13 +563,13 @@ open class AccountServer {
         all.removeAll { name, _ in headers.keys.contains { $0.caseInsensitiveCompare(name) == .orderedSame } }
         all += headers.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
         var payload: Data? = nil
-        if let body {
-            payload = Data(body.dumps().utf8)
-            all.append(("Content-Type", "application/json"))
-        }
+        if body != nil || signed != nil { all.append(("Content-Type", "application/json")) }
+        if let body { payload = Data(body.dumps().utf8) }
         let status: Int
         let data: Data
-        switch send(method, target, all, payload, trust, limit: Http.replyLimit(method, path)) {
+        let limit = Http.replyLimit(method, path)
+        switch try signed.map({ try sendSigned(method, target, all, trust, limit: limit, $0) })
+            ?? send(method, target, all, payload, trust, limit: limit) {
         case .success(let answer):
             (status, data) = answer
         case .failure(.certificate(let detail)):
@@ -531,6 +593,17 @@ open class AccountServer {
         return reply
     }
 
+    /// Over a connection of its own, the one the body is signed for. What `signed` throws goes through.
+    private func sendSigned(_ method: String, _ target: URL, _ headers: [(String, String)], _ trust: PinnedTrust?,
+                            limit: Int, _ signed: SignedBody) throws -> Result<(Int, Data), Failure> {
+        do {
+            return .success(try SignedRequest.send(method, target, headers, trust, pemPath: pemPath, timeout: timeout,
+                                                   limit: limit) { Data(try signed($0).dumps().utf8) })
+        } catch let e as Failure {
+            return .failure(e)
+        }
+    }
+
     static let REDIRECTED = "The server sent this app on to another address. SecretSpace does not follow, so that your " +
         "login goes to no other server. If the server has moved, enter its new address in Settings \u{2192} Sync server."
 
@@ -538,6 +611,7 @@ open class AccountServer {
         let message = (try? JSON.parse(text))?.text("error") ?? ""
         switch status {
         case 401: return LoginFailed(message.isEmpty ? "The server did not accept the login." : message)
+        case 412: return SignAgain(message.isEmpty ? "The login took too long. Try again." : message)
         case 409, 428: return Conflict409(message.isEmpty ? "The vault changed on the server." : message)
         default: return SyncError(message.isEmpty ? "Server error \(status)." : message)
         }
@@ -567,8 +641,7 @@ open class AccountServer {
                             "then sync again. Nothing was changed.")
         }
         let apis = health["api"]?.arrayValue.map { Self.strings(.array($0)).compactMap { Int($0) } } ?? [1]
-        if !apis.contains(Self.API_VERSION) || !features.contains(Self.FEATURE_FORMAT_2) ||
-            !features.contains(Self.FEATURE_PQ_ONLY) {
+        if !apis.contains(Self.API_VERSION) || !Self.NEEDED.allSatisfy(features.contains) {
             throw SyncError("This server is too old for this SecretSpace: it needs SecretSpace Server " +
                             "\(Self.MIN_SERVER) or newer. Update the server, then sync again. Nothing was changed.")
         }
@@ -590,13 +663,74 @@ open class AccountServer {
 
     public func prelogin(_ username: String) throws -> JSON { try request("GET", "/v2/prelogin/" + Self.quote(username)) }
 
-    public func login(_ username: String, _ loginKey: Data) throws {
-        let reply = try request("POST", "/v2/login", Self.obj(("username", username),
-                                                              ("login_key", AccountCrypto.b64(loginKey))))
+    // -- logging in (6.0) -------------------------------------------------------
+    /// A one-time number as a server gives it out: base64, [A-Za-z0-9+/]{16,200}={0,2}.
+    static func isNonce(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        let letters = bytes.prefix { b in
+            (0x41...0x5A).contains(b) || (0x61...0x7A).contains(b) || (0x30...0x39).contains(b) || b == 0x2B || b == 0x2F
+        }.count
+        return (16...200).contains(letters) && bytes.count - letters <= 2 && bytes[letters...].allSatisfy { $0 == 0x3D }
+    }
+
+    /// A one-time number for one signature.
+    open func challenge() throws -> String {
+        guard let nonce = try request("GET", "/v2/challenge")["nonce"]?.stringValue, Self.isNonce(nonce) else {
+            throw SyncError("The server's answer to the login cannot be used. Nothing was changed.")
+        }
+        return nonce
+    }
+
+    /// A request with a signature that is good once and for this server only:
+    /// `sign` (message -> base64) signs AccountCrypto.loginMessage. The
+    /// certificate in it is the one of the very connection the request goes
+    /// over, as this phone sees it (SignedRequest). A number that was refused
+    /// is replaced once.
+    private func signedRequest(_ method: String, _ path: String, _ what: String, _ username: String, _ extra: String,
+                               _ body: [(String, String)], _ sign: @escaping (Data) throws -> String) throws -> JSON {
+        let origin = try Self.originOf(url)
+        func once() throws -> JSON {
+            let nonce = try challenge()
+            return try request(method, path, signed: { certificate in
+                let message = try AccountCrypto.loginMessage(what, username, nonce, certificate, origin, extra)
+                return .object((body + [("nonce", nonce), ("certificate", certificate), ("origin", origin),
+                                        ("signature", try sign(message))]).map { ($0.0, .string($0.1)) })
+            })
+        }
+        do { return try once() } catch is SignAgain { return try once() }
+    }
+
+    /// Open a session. True when the server says it does not have this login's
+    /// public key ("enrol": an account from before 6.0): the session can then
+    /// only hand it in (`putLoginKey`).
+    @discardableResult
+    public func login(_ username: String, _ loginKey: Data, _ loginSeed: Data) throws -> Bool {
+        let reply = try signedRequest("POST", "/v2/login", AccountCrypto.LOGIN, username, "-",
+                                      [("username", username), ("login_key", AccountCrypto.b64(loginKey))]) {
+            try AccountCrypto.signLogin(loginSeed, $0)
+        }
         guard let session = reply.text("session") else { throw SyncError("Unexpected reply from the server.") }
         token = session
         membersKept = [:]
         listedKept = [:]
+        return reply.flag("enrol")
+    }
+
+    /// A request that says how the account logs in from now on, with its signing key (in `keyset`) vouching for it.
+    private func putLogin(_ path: String, _ username: String, _ keyset: Keyset, _ loginSeed: Data,
+                          _ body: [(String, String)]) throws {
+        let key = try AccountCrypto.loginPublicOf(loginSeed)
+        _ = try signedRequest("PUT", path, AccountCrypto.LOGIN_KEY, username, key, body + [("login_public", key)]) {
+            try AccountCrypto.sign(keyset, $0)
+        }
+    }
+
+    /// The login's public key, for an account that has none there. Set once
+    /// (409 for another one). The account's signing key comes along: an account
+    /// that never synced since 3.0 has none there either.
+    open func putLoginKey(_ username: String, _ keyset: Keyset, _ loginSeed: Data) throws {
+        try putLogin("/v2/me/login-key", username, keyset, loginSeed,
+                     [("signing_key", AccountCrypto.b64(try AccountCrypto.signingKeyOf(keyset)))])
     }
 
     public func logout() {
@@ -625,8 +759,11 @@ open class AccountServer {
     /// something about it was sent since).
     open func listed(_ vaultId: String) -> JSON? { listedKept[vaultId] }
 
-    public func putKeyset(_ loginKey: Data, _ sealedKeyset: String) throws {
-        try request("PUT", "/v2/me/keyset", Self.obj(("login_key", AccountCrypto.b64(loginKey)), ("keyset", sealedKeyset)))
+    /// `keyset` is what `sealedKeyset` holds, open.
+    public func putKeyset(_ username: String, _ keyset: Keyset, _ loginKey: Data, _ loginSeed: Data,
+                          _ sealedKeyset: String) throws {
+        try putLogin("/v2/me/keyset", username, keyset, loginSeed,
+                     [("login_key", AccountCrypto.b64(loginKey)), ("keyset", sealedKeyset)])
     }
 
     public func putSigningKey(_ signingKey: String) throws {
@@ -648,9 +785,23 @@ open class AccountServer {
     /// The account's recovery copy: it opens only with the 12 words.
     public func recoveryCopy(_ username: String) throws -> JSON { try request("GET", "/v2/recovery/" + Self.quote(username)) }
 
-    /// The same keys under a new password and phrase, proven with the recovery proof.
-    @discardableResult
-    public func recover(_ body: JSON) throws -> JSON { try request("POST", "/v2/recovery", body) }
+    /// The same keys under a new password and phrase, proven with the recovery
+    /// proof and a signature by the account's signing key; `keyset` is the
+    /// open one.
+    public func recover(_ username: String, _ keyset: Keyset, _ loginKey: Data, _ loginSeed: Data, sealedKeyset: String,
+                        sealedRecovery: String) throws {
+        let ac = AccountCrypto.self
+        let key = try ac.loginPublicOf(loginSeed)
+        _ = try signedRequest("POST", "/v2/recovery", ac.RECOVER, username, ac.recoverExtra(key, sealedKeyset, sealedRecovery), [
+            ("username", username),
+            ("recovery_proof", ac.b64(try ac.recoveryProof(keyset))),
+            ("login_key", ac.b64(loginKey)),
+            ("login_public", key),
+            ("keyset", sealedKeyset),
+            ("recovery", sealedRecovery),
+            ("recovery_sig", try ac.signRecovery(keyset, username, sealedRecovery)),
+        ]) { try ac.sign(keyset, $0) }
+    }
 
     /// A new recovery copy with the account's signature on it (a server before 5.4 does not keep the signature).
     public func putRecovery(_ sealedRecovery: String, _ signature: String) throws {

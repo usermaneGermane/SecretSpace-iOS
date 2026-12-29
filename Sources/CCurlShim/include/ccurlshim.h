@@ -30,4 +30,26 @@ int ss_http_request(const char *method, const char *url, const char *const *head
 
 void ss_http_free(ss_http_result *r);
 
+// One connection, made and checked by libcurl (CURLOPT_CONNECT_ONLY, the TLS
+// handshake included) and then used by the caller: what is sent goes over this
+// connection or nowhere. `code` and `error` (256 bytes) say why it is NULL.
+typedef struct ss_line ss_line;
+ss_line *ss_line_open(const char *url, const char *ca_file, long timeout_ms, int *code, char *error);
+// The certificate (PEM) the other end of this connection showed, its own first;
+// NULL without TLS. Good until ss_line_close.
+const char *ss_line_certificate(ss_line *line);
+// 0, or a CURLcode (28: it took longer than timeout_ms).
+int ss_line_send(ss_line *line, const unsigned char *data, size_t len, long timeout_ms);
+// How many bytes came, 0 when the other end has closed, or a CURLcode below 0.
+long ss_line_receive(ss_line *line, unsigned char *buffer, size_t len, long timeout_ms);
+void ss_line_close(ss_line *line);
+
+// For the tests only: ss_http_request on a handle that keeps its connection for
+// the next request, as HTTP libraries do.
+void *ss_kept_new(void);
+int ss_kept_request(void *kept, const char *method, const char *url, const unsigned char *body, size_t body_len,
+                    const char *ca_file, long timeout_ms, size_t max_body, ss_http_result *out);
+const char *ss_kept_certificate(void *kept);
+void ss_kept_free(void *kept);
+
 #endif

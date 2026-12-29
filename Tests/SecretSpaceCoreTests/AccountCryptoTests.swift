@@ -39,12 +39,24 @@ final class AccountCryptoTests: XCTestCase {
 
     func testAccountKeysMatchInBothFormats() throws {
         for c in list("account_keys") {
-            let (auk, login) = try ac.deriveAccountKeys(s(c, "password"), secretKey: b(c, "secret_key"),
+            let (auk, login, _) = try ac.deriveAccountKeys(s(c, "password"), secretKey: b(c, "secret_key"),
                                                         username: s(c, "username"), salt: b(c, "salt"),
                                                         passes: i(c, "passes"), memoryKib: i(c, "memory_kib"),
                                                         lanes: i(c, "lanes"), fmt: ac.formatOf(i(c, "format")))
             XCTAssertEqual(auk, b(c, "auk"))
             XCTAssertEqual(login, b(c, "login_key"))
+        }
+    }
+
+    /// 6.0: what signs a login, from both formats.
+    func testLoginSeedsMatchInBothFormats() throws {
+        XCTAssertEqual(list("login_seeds").count, 6)
+        for c in list("login_seeds") {
+            let seed = try ac.deriveAccountKeys(s(c, "password"), secretKey: b(c, "secret_key"), username: s(c, "username"),
+                                                salt: b(c, "salt"), passes: i(c, "passes"), memoryKib: i(c, "memory_kib"),
+                                                lanes: i(c, "lanes"), fmt: ac.formatOf(i(c, "format"))).seed
+            XCTAssertEqual(seed, b(c, "login_seed"))
+            XCTAssertEqual(try ac.loginPublicOf(seed), s(c, "login_public"))
         }
     }
 
@@ -81,7 +93,7 @@ final class AccountCryptoTests: XCTestCase {
     func testAKeysetSealedHereOpensWithTheSamePasswordAndIsTheCurrentFormat() throws {
         let c = list("keysets")[0]
         let keyset = map(c, "keyset")
-        let (sealed, login) = try ac.resealWithNewPassword(username: "alex", keyset: keyset, newPassword: "new-pass",
+        let (sealed, login, seed) = try ac.resealWithNewPassword(username: "alex", keyset: keyset, newPassword: "new-pass",
                                                            secretKey: b(c, "secret_key"), passes: 1, memoryKib: 64,
                                                            lanes: 1)
         XCTAssertEqual(try ac.keysetHeader(sealed).format, 2)
@@ -89,6 +101,7 @@ final class AccountCryptoTests: XCTestCase {
                                           sealedKeyset: sealed)
         XCTAssertEqual(opened.keyset, keyset)
         XCTAssertEqual(opened.loginKey, login)
+        XCTAssertEqual(opened.loginSeed, seed)
     }
 
     func testAnOldKeysetIsConvertedWithItsSaltAndCost() throws {

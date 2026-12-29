@@ -1731,5 +1731,79 @@
    "fingerprint_v2": "2311 5919 9524 5957 0049 2690",
    "fingerprint_v1": "8879 1783 5898 1801 7573 1297"
   }
+ ],
+ "login_seeds": [
+  {
+   "password": "correct horse",
+   "username": "alex",
+   "salt": "Ahta70lPMEneK2jZN+UcKQ==",
+   "secret_key": "hRJutdsb4Gtxv5WL1iUiuw==",
+   "format": 2,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "login_seed": "6UT4BngsqmKwN7aqwcSaquU9LbNWxtu0Oy1OYCJZG4A=",
+   "login_public": "8bXhuRsDA4v+YvwyxxYCOS9ObZyvaJq+wNAasey2atg="
+  },
+  {
+   "password": "correct horse",
+   "username": "alex",
+   "salt": "Ahta70lPMEneK2jZN+UcKQ==",
+   "secret_key": "hRJutdsb4Gtxv5WL1iUiuw==",
+   "format": 1,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "login_seed": "6UT4BngsqmKwN7aqwcSaquU9LbNWxtu0Oy1OYCJZG4A=",
+   "login_public": "8bXhuRsDA4v+YvwyxxYCOS9ObZyvaJq+wNAasey2atg="
+  },
+  {
+   "password": "ﬁancé Ω",
+   "username": "Mária",
+   "salt": "GVnOOS5o3M5RlZUlA+ihow==",
+   "secret_key": "LmV8i4tetl4uD6vnqkbBNw==",
+   "format": 2,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "login_seed": "1Tg/uD+3tAHSeQBkwxIVKFGoapAx4rWg+7jeffkfTvA=",
+   "login_public": "9g8zr3FNxEXQjKSvUKoAcuqy8ZjCOrkEpz9B9c3NPIo="
+  },
+  {
+   "password": "ﬁancé Ω",
+   "username": "Mária",
+   "salt": "GVnOOS5o3M5RlZUlA+ihow==",
+   "secret_key": "LmV8i4tetl4uD6vnqkbBNw==",
+   "format": 1,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "login_seed": "1Tg/uD+3tAHSeQBkwxIVKFGoapAx4rWg+7jeffkfTvA=",
+   "login_public": "9g8zr3FNxEXQjKSvUKoAcuqy8ZjCOrkEpz9B9c3NPIo="
+  },
+  {
+   "password": "x",
+   "username": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "salt": "QBJxT+R6kUnG2Tr2tFoF6Q==",
+   "secret_key": "0x15Dr4selO6fqInCYPTMQ==",
+   "format": 2,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "login_seed": "iX732QC5Szu3+uH8XkYxHFPpkC1swmlv4hNVoWisoEg=",
+   "login_public": "jJqDHd7Jv93p7TiekSfo4eA93kMEan4xnqbBwCQ+oX0="
+  },
+  {
+   "password": "x",
+   "username": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "salt": "QBJxT+R6kUnG2Tr2tFoF6Q==",
+   "secret_key": "0x15Dr4selO6fqInCYPTMQ==",
+   "format": 1,
+   "passes": 1,
+   "memory_kib": 64,
+   "lanes": 1,
+   "login_seed": "iX732QC5Szu3+uH8XkYxHFPpkC1swmlv4hNVoWisoEg=",
+   "login_public": "jJqDHd7Jv93p7TiekSfo4eA93kMEan4xnqbBwCQ+oX0="
+  }
  ]
 }

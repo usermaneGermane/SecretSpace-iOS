@@ -27,10 +27,11 @@ final class SyncSpeedTests: XCTestCase {
         init() throws { try super.init(Lab.url, caFile: Lab.ca) }
 
         override func request(_ method: String, _ path: String, _ body: JSON? = nil,
-                              headers: [String: String] = [:]) throws -> JSON {
+                              headers: [String: String] = [:],
+                              signed: SignedBody? = nil) throws -> JSON {
             before?(method, path)
             sent.append("\(method) \(path)")
-            return try super.request(method, path, body, headers: headers)
+            return try super.request(method, path, body, headers: headers, signed: signed)
         }
 
         override func listed(_ vaultId: String) -> JSON? { hideListing ? nil : super.listed(vaultId) }

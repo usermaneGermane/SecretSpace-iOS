@@ -104,14 +104,17 @@ final class EvilServer: AccountServer {
         return .object(out)
     }
 
-    override func exchange(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:]) throws -> JSON {
+    override func exchange(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:],
+                           signed: SignedBody? = nil) throws -> JSON {
         sent.append((method, path, body))
         let parts = path.split(separator: "/").map(String.init)
         if path == "/health" {
-            return .object([("version", .string("5.4.0")), ("api", .array([.int(1), .int(2)])),
-                            ("features", .array(["vaults", "sharing", "recovery", "signed-keys", "format-2", "pq1", "pq2", "pq-only"]
+            return .object([("version", .string("6.0.0")), ("api", .array([.int(1), .int(2)])),
+                            ("features", .array(["vaults", "sharing", "recovery", "signed-keys", "format-2", "pq1", "pq2", "pq-only",
+                                                   "login-sig"]
                                 .map { .string($0) }))])
         }
+        if path == "/v2/challenge" { return .object([("nonce", .string(String(repeating: "A", count: 40)))]) }
         if path == "/v2/login" { return .object([("session", .string("s"))]) }
         if path == "/v2/me" { return try whatItSays() }
         if path == "/v2/me/recovery" {

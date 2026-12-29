@@ -79,17 +79,23 @@ v["secret_key_errors"] = bad
 
 # -- account keys -------------------------------------------------------------
 v["account_keys"] = []
+v["login_seeds"] = []        # 6.0: what signs a login
 for n, (password, user) in enumerate([("correct horse", "alex"),
                                       ("ﬁancé Ω", "Mária"),   # NFKC changes both
                                       ("x", "a" * 32)]):
     salt, secret = seeded(20 + n)[:16], seeded(30 + n)[:16]
     for fmt in (ac.NOW, ac.OLD):
-        auk, login = ac.derive_account_keys(password, secret, user, salt,
-                                            fmt=fmt, **FAST)
+        auk, login, seed = ac.derive_account_keys(password, secret, user, salt,
+                                                  fmt=fmt, **FAST)
         v["account_keys"].append({"password": password, "username": user,
                                   "salt": b64(salt), "secret_key": b64(secret),
                                   "format": fmt.number, **FAST,
                                   "auk": b64(auk), "login_key": b64(login)})
+        v["login_seeds"].append({"password": password, "username": user,
+                                 "salt": b64(salt), "secret_key": b64(secret),
+                                 "format": fmt.number, **FAST,
+                                 "login_seed": b64(seed),
+                                 "login_public": ac.login_public_of(seed)})
 
 # -- sealed keysets -----------------------------------------------------------
 v["keysets"] = []
@@ -100,8 +106,8 @@ for n, fmt in enumerate((ac.NOW, ac.OLD)):
     if fmt is ac.OLD:
         ks = {"x25519_private": ks["x25519_private"],
               "personal_vault_key": ks["personal_vault_key"]}
-    auk, login = ac.derive_account_keys(password, secret, user, salt, fmt=fmt,
-                                        **FAST)
+    auk, login, seed = ac.derive_account_keys(password, secret, user, salt,
+                                              fmt=fmt, **FAST)
     sealed = ac.seal_keyset(auk, ks, salt, ac.KDF_ARGON2ID, FAST["passes"],
                             FAST["memory_kib"], FAST["lanes"])
     if fmt is ac.OLD:       # seal_keyset writes only the current magic
@@ -113,8 +119,8 @@ for n, fmt in enumerate((ac.NOW, ac.OLD)):
         nonce = seeded(44)[:12]
         body = json.dumps(ks, separators=(",", ":"), sort_keys=True).encode()
         sealed = b64(header + nonce + AESGCM(auk).encrypt(nonce, body, header))
-    opened, login2 = ac.unlock_account(user, password, secret, sealed)
-    assert login2 == login
+    opened, login2, seed2 = ac.unlock_account(user, password, secret, sealed)
+    assert (login2, seed2) == (login, seed)
     v["keysets"].append({
         "username": user, "password": password, "secret_key": b64(secret),
         "sealed": sealed, "format": fmt.number, "login_key": b64(login),

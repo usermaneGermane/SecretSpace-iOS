@@ -67,6 +67,14 @@ jobs:
         # Linux runs these through swift-crypto/BoringSSL; here CryptoKit itself
         # (macOS 26 = the iOS 26 APIs) must give the PC's seeds, keys and wraps.
         run: swift test -j 2 --filter 'PqCryptoTests|PqSign2Tests|PqSealsTests|V5Tests'
+      - name: A signed login goes only where it was signed for, over Apple's own TLS (Network.framework)
+        # Linux makes that connection with libcurl; the lines around NWConnection run only here.
+        env:
+          SECRETSPACE_LAB_REQUIRED: "1"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install -q cryptography
+          "$RUNNER_TEMP/py/bin/python" tools/swap_server.py -- swift test -j 2 --filter LoginConnectionTests
       - name: The app and the AutoFill extension, built for iOS
         run: |
           for scheme in SecretSpace SecretSpaceAutoFill; do

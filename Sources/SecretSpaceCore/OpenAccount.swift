@@ -563,12 +563,12 @@ public final class OpenAccount {
     /// and the others go on; no server or no login ends the sync.
     /// One login and one server object (one URLSession: its connection is
     /// kept for the next request) carry the whole sync; `server`, when given,
-    /// is that object (a test's).
+    /// is that object (a test's). `registerAgain`: as for AccountSync.loggedIn.
     @discardableResult
-    public func sync(server given: AccountServer? = nil,
+    public func sync(server given: AccountServer? = nil, registerAgain: Bool = false,
                      _ decide: (String, Merge.Result) throws -> [String: String]?) throws -> SyncReport {
         let report = SyncReport()
-        let server = try AccountSync.loggedIn(account, given)
+        let server = try AccountSync.loggedIn(account, given, registerAgain: registerAgain)
         defer { server.logout() }
         let list = try AccountSync.reconcileVaults(account, server, keepGoing: true)
         report.vaultList = list

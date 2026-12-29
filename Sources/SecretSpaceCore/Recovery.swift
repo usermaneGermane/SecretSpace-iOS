@@ -26,13 +26,15 @@ public enum Recovery {
         public let recoveryPhrase: String
         private let sealedKeyset: String
         private let loginKey: Data
+        private let loginSeed: Data
         private let sealedRecovery: String
         public let secretKeyText: String
 
         init(_ opened: Opened, _ password: String, _ secret: Data, _ recoveryPhrase: String, _ sealedKeyset: String,
-             _ loginKey: Data, _ sealedRecovery: String) {
+             _ loginKey: Data, _ loginSeed: Data, _ sealedRecovery: String) {
             self.opened = opened; self.password = password; self.secret = secret; self.recoveryPhrase = recoveryPhrase
-            self.sealedKeyset = sealedKeyset; self.loginKey = loginKey; self.sealedRecovery = sealedRecovery
+            self.sealedKeyset = sealedKeyset; self.loginKey = loginKey; self.loginSeed = loginSeed
+            self.sealedRecovery = sealedRecovery
             secretKeyText = AccountCrypto.formatSecretKey(secret)
         }
 
@@ -49,18 +51,13 @@ public enum Recovery {
                     throw SyncError("This server cannot recover accounts yet: it needs SecretSpace Server 2.0.0 or newer. " +
                                     "Nothing was changed.")
                 }
-                try remote.recover(.object([
-                    ("username", .string(username)),
-                    ("recovery_proof", .string(AccountCrypto.b64(try AccountCrypto.recoveryProof(opened.keyset)))),
-                    ("login_key", .string(AccountCrypto.b64(loginKey))),
-                    ("keyset", .string(sealedKeyset)),
-                    ("recovery", .string(sealedRecovery)),
-                    ("recovery_sig", .string(try AccountCrypto.signRecovery(opened.keyset, username, sealedRecovery))),
-                ]))
+                try remote.recover(username, opened.keyset, loginKey, loginSeed, sealedKeyset: sealedKeyset,
+                                   sealedRecovery: sealedRecovery)
                 // The server holds the new keys; this phone takes them from there as a sign-in does.
                 let account: Account
                 do {
-                    account = try AccountSync.signIn(store, url, ca, username, password, secretKeyText).account
+                    account = try AccountSync.signIn(store, url, ca, username, password, secretKeyText,
+                                                     loginKnown: true).account
                 } catch {
                     throw SyncError("The account was recovered on the server, but this phone could not sign in " +
                                     "afterwards (\(messageOf(error))). Use \u{201C}Sign in from a server\u{201D} with the " +
@@ -133,11 +130,11 @@ public enum Recovery {
                                lanes: Int = AccountCrypto.ARGON2_LANES) throws -> Pending {
         if newPassword.isEmpty { throw ValueError("Enter a new master password.") }
         let secret = AccountCrypto.newSecretKey()
-        let (sealed, login) = try AccountCrypto.resealWithNewPassword(username: opened.username, keyset: opened.keyset,
-                                                                      newPassword: newPassword, secretKey: secret,
-                                                                      passes: passes, memoryKib: memoryKib, lanes: lanes)
+        let (sealed, login, seed) = try AccountCrypto.resealWithNewPassword(username: opened.username, keyset: opened.keyset,
+                                                                            newPassword: newPassword, secretKey: secret,
+                                                                            passes: passes, memoryKib: memoryKib, lanes: lanes)
         let phrase = AccountCrypto.newRecoveryPhrase()
-        return Pending(opened, newPassword, secret, phrase, sealed, login,
+        return Pending(opened, newPassword, secret, phrase, sealed, login, seed,
                        try AccountCrypto.sealRecovery(phrase: phrase, username: opened.username, keyset: opened.keyset))
     }
 

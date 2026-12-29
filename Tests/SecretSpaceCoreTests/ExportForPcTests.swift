@@ -10,7 +10,7 @@ private typealias ac = AccountCrypto
 final class ExportForPcTests: XCTestCase {
     func testExport() throws {
         let secret = ac.newSecretKey()
-        let (sealed, login) = try ac.resealWithNewPassword(username: "alex", keyset: ac.newKeyset(),
+        let (sealed, login, seed) = try ac.resealWithNewPassword(username: "alex", keyset: ac.newKeyset(),
                                                            newPassword: "pässwörd ﬁ", secretKey: secret,
                                                            passes: 1, memoryKib: 64, lanes: 1)
         let keyset = try ac.unlockAccount(username: "alex", masterPassword: "pässwörd ﬁ", secretKey: secret,
@@ -21,7 +21,20 @@ final class ExportForPcTests: XCTestCase {
         // How account.json keeps the Secret Key from 5.1.7 on: the PC must ask for the Emergency Kit.
         let stored = try DeviceSecretStore(FakeDeviceKeys(), password: cheap)
             .protect(secret, username: "alex", password: "pässwörd ﬁ")
+        // 6.0: what a login, a new password and a recovery sign here
+        let loginPublic = try ac.loginPublicOf(seed)
+        let fields = ["alex", String(repeating: "N", count: 40), String(repeating: "ab", count: 32),
+                      try AccountServer.originOf("https://Pass.Example.com")]
+        func message(_ what: String, _ extra: String) throws -> Data {
+            try ac.loginMessage(what, fields[0], fields[1], fields[2], fields[3], extra)
+        }
         let out: JSON = .object([
+            ("login_seed", .string(ac.b64(seed))), ("login_public", .string(loginPublic)),
+            ("signed_fields", .array(fields.map { .string($0) })),
+            ("signed_login", .string(try ac.signLogin(seed, try message(ac.LOGIN, "-")))),
+            ("signed_login_key", .string(try ac.sign(keyset, try message(ac.LOGIN_KEY, loginPublic)))),
+            ("signed_recover", .string(try ac.sign(keyset, try message(
+                ac.RECOVER, ac.recoverExtra(loginPublic, sealed, "copy ✓"))))),
             ("stored_secret_key", stored),
             ("username", .string("alex")), ("password", .string("pässwörd ﬁ")),
             ("secret_key_text", .string(ac.formatSecretKey(secret))), ("sealed_keyset", .string(sealed)),
