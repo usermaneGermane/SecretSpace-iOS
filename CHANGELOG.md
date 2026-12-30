@@ -2,6 +2,24 @@
 
 Every released version of SecretSpace-iOS, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-iOS/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [6.0.0](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v6.0.0) - 2026-12-30
+
+**SecretSpace for iPhone 6.0.0:** a login for one server only.
+
+**Update the server and every device.** SecretSpace 6.0 syncs only with SecretSpace Server 6.0 or newer, and that server takes only apps from 6.0 on. Until both are updated a sync says so and changes nothing. Your vaults open as always.
+
+- **A login is now good for one server only.** The app signs which server it is really connected to, and the server checks that. What this app sends to one server is of no use at another.
+- **A new master password and a recovery are signed too**, by your account's own key, which only your devices have.
+- **Your account moves by itself** at the first sync with 6.0. There is nothing to type and nothing to choose. The other devices need no new sign-in.
+- **SecretSpace does not go back to the old login.** If a server says that it does not know your login any more, the app stops and asks you. That is right only when the server's admin put back a backup from before 6.0; then choose **Register again**. If nobody did, choose **Cancel**.
+- **Behind a reverse proxy** the server's admin enters the address you use, once. Until then the app shows what the server says about it.
+- **Use https.** On a plain `http://` address there is no certificate to sign, so this protection works there only when the server's admin entered its address (`public-urls`).
+- **iPhones before iOS 26** keep syncing the Personal vault as before.
+
+No change to the vault format or its encryption.
+
+**Works with** SecretSpace server 6.0.0 and newer, and every 6.x app. Update the server first, then every device.
+
 ## [5.4.0](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v5.4.0) - 2026-12-28
 
 **SecretSpace for iPhone 5.4.0:** a security release. A review of the whole of SecretSpace found weak points, and this version fixes them. We know of nobody who used them. **Please update every device and the server.**

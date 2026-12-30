@@ -205,18 +205,21 @@ public enum AccountCrypto {
         return raw
     }
 
-    // ------------------------------------------------------------------ AUK + Login Key
+    // ------------------------------------------------------------------ AUK + Login Key + login seed
     /// The same password typed on Windows, Linux or an iPhone can arrive in
     /// different Unicode forms; NFKC makes them one.
     public static func nfkc(_ text: String) -> Data {
         Data(text.precomposedStringWithCompatibilityMapping.utf8)
     }
 
-    /// (AUK, Login Key); both need the password AND the Secret Key.
+    /// (AUK, Login Key, login seed); all need the password AND the Secret Key.
+    /// The login seed (6.0) is the private half of the key pair that signs a
+    /// login; it never leaves the phone. Its label is always the current
+    /// format's: SecretSpace 3 had none.
     public static func deriveAccountKeys(_ masterPassword: String, secretKey: Data, username: String,
                                          salt: Data, passes: Int = ARGON2_PASSES,
                                          memoryKib: Int = ARGON2_MEMORY_KIB, lanes: Int = ARGON2_LANES,
-                                         fmt: Format = NOW) throws -> (auk: Data, login: Data) {
+                                         fmt: Format = NOW) throws -> (auk: Data, login: Data, seed: Data) {
         if masterPassword.isEmpty { throw CryptoError("Enter the master password.") }
         precondition(secretKey.count == SECRET_KEY_LEN && salt.count == SALT_LEN, "bad Secret Key or salt length")
         try checkCost(passes: passes, memoryKib: memoryKib, lanes: lanes)
@@ -224,7 +227,13 @@ public enum AccountCrypto {
                                      memoryKib: memoryKib, lanes: lanes)
         let who = nfkc(username)
         return (hkdf(stretched, salt: secretKey, info: fmt.label("account unlock key|") + who),
-                hkdf(stretched, salt: secretKey, info: fmt.label("login key|") + who))
+                hkdf(stretched, salt: secretKey, info: fmt.label("login key|") + who),
+                loginSeed(stretched, secretKey, username))
+    }
+
+    /// The third of `deriveAccountKeys`, from the password as Argon2id left it.
+    static func loginSeed(_ stretched: Data, _ secretKey: Data, _ username: String) -> Data {
+        hkdf(stretched, salt: secretKey, info: NOW.label("login signature|") + nfkc(username))
     }
 
     // ------------------------------------------------------------------ sealed keysets
@@ -849,6 +858,49 @@ public enum AccountCrypto {
         hkdf(try phraseToEntropy(phrase), salt: fmt.label("recovery"), info: fmt.label("recovery key|") + nfkc(username))
     }
 
+    // ------------------------------------------------------------------ what a login signs (6.0, DESIGN-SEC-6.0.md)
+    /// What is signed for. LOGIN by the login seed's key; the other two, which
+    /// change how the account logs in, by the account's signing key. Ed25519
+    /// only: an iPhone before iOS 26 has no ML-DSA and must log in too.
+    static let LOGIN = "login"
+    static let LOGIN_KEY = "login key"
+    static let RECOVER = "recover"
+
+    /// The bytes a server checks: they name the account, a one-time number and
+    /// the server this phone is really connected to (the SHA-256 of the
+    /// certificate it sees there, and its address), so that a signature given
+    /// to one server is worth nothing at another. No field may hold a line
+    /// end: it could pass for the next one.
+    static func loginMessage(_ what: String, _ username: String, _ nonce: String, _ certificate: String, _ origin: String,
+                             _ extra: String = "-") throws -> Data {
+        let fields = ["SecretSpace 6 \(what)", username, nonce, certificate, origin, extra]
+        // Byte by byte: to Swift CR LF is one character, and neither CR nor LF.
+        if fields.contains(where: { $0.utf8.contains { $0 == 0x0A || $0 == 0x0D } }) {
+            throw CryptoError("The login cannot be signed: one of its details has a line end in it.")
+        }
+        return Data(fields.joined(separator: "\n").utf8)
+    }
+
+    private static func loginPrivate(_ loginSeed: Data) throws -> Curve25519.Signing.PrivateKey {
+        do { return try Curve25519.Signing.PrivateKey(rawRepresentation: loginSeed) } catch {
+            throw CryptoError("The login cannot be signed: its key is damaged.")
+        }
+    }
+
+    /// The public half of the login's key pair, as a server gets it.
+    public static func loginPublicOf(_ loginSeed: Data) throws -> String {
+        b64(try loginPrivate(loginSeed).publicKey.rawRepresentation)
+    }
+
+    static func signLogin(_ loginSeed: Data, _ message: Data) throws -> String {
+        b64(try loginPrivate(loginSeed).signature(for: message))
+    }
+
+    /// The last field of a recovery's message: all that it replaces.
+    static func recoverExtra(_ loginPublic: String, _ sealedKeyset: String, _ sealedRecovery: String) -> String {
+        ([loginPublic] + [sealedKeyset, sealedRecovery].map { sha256(Data($0.utf8)).hex }).joined(separator: " ")
+    }
+
     // ------------------------------------------------------------------ one account
     public struct NewAccount {
         public let keyset: Keyset
@@ -857,6 +909,7 @@ public enum AccountCrypto {
         public let secretKeyText: String
         public let recoveryPhrase: String
         public let loginKey: Data
+        public let loginSeed: Data
         public let sealedKeyset: String
         public let sealedRecovery: String
     }
@@ -866,26 +919,27 @@ public enum AccountCrypto {
                                      memoryKib: Int = ARGON2_MEMORY_KIB, lanes: Int = ARGON2_LANES) throws -> NewAccount {
         let secret = newSecretKey()
         let salt = randomBytes(SALT_LEN)
-        let (auk, login) = try deriveAccountKeys(masterPassword, secretKey: secret, username: username, salt: salt,
-                                                 passes: passes, memoryKib: memoryKib, lanes: lanes)
+        let (auk, login, seed) = try deriveAccountKeys(masterPassword, secretKey: secret, username: username, salt: salt,
+                                                       passes: passes, memoryKib: memoryKib, lanes: lanes)
         let keyset = newKeyset()
         let phrase = newRecoveryPhrase()
         return NewAccount(keyset: keyset, publicKey: try publicKeyOf(keyset), secretKey: secret,
                           secretKeyText: formatSecretKey(secret), recoveryPhrase: phrase, loginKey: login,
+                          loginSeed: seed,
                           sealedKeyset: try sealKeyset(key: auk, keyset: keyset, salt: salt, kdf: KDF_ARGON2ID,
                                                        passes: passes, memoryKib: memoryKib, lanes: lanes),
                           sealedRecovery: try sealRecovery(phrase: phrase, username: username, keyset: keyset))
     }
 
-    /// The keyset and the login key of its format.
+    /// The keyset, the login key of its format, and the login seed.
     public static func unlockAccount(username: String, masterPassword: String, secretKey: Data,
-                                     sealedKeyset: String) throws -> (keyset: Keyset, loginKey: Data) {
+                                     sealedKeyset: String) throws -> (keyset: Keyset, loginKey: Data, loginSeed: Data) {
         let head = try keysetHeader(sealedKeyset)
         if head.kdf != KDF_ARGON2ID { throw CryptoError("That is a recovery copy, not the account file.") }
-        let (auk, login) = try deriveAccountKeys(masterPassword, secretKey: secretKey, username: username,
-                                                 salt: head.salt, passes: head.passes, memoryKib: head.memoryKib,
-                                                 lanes: head.lanes, fmt: formatOf(head.format))
-        return (try openKeyset(key: auk, blob: sealedKeyset), login)
+        let (auk, login, seed) = try deriveAccountKeys(masterPassword, secretKey: secretKey, username: username,
+                                                       salt: head.salt, passes: head.passes, memoryKib: head.memoryKib,
+                                                       lanes: head.lanes, fmt: formatOf(head.format))
+        return (try openKeyset(key: auk, blob: sealedKeyset), login, seed)
     }
 
     /// A keyset from SecretSpace 3 sealed again in the current format, salt
@@ -895,11 +949,11 @@ public enum AccountCrypto {
         throws -> (keyset: Keyset, sealedKeyset: String, loginKey: Data, oldLoginKey: Data) {
         let head = try keysetHeader(sealedKeyset)
         if head.kdf != KDF_ARGON2ID { throw CryptoError("That is a recovery copy, not the account file.") }
-        let (keyset, oldLogin) = try unlockAccount(username: username, masterPassword: masterPassword,
+        let (keyset, oldLogin, _) = try unlockAccount(username: username, masterPassword: masterPassword,
                                                    secretKey: secretKey, sealedKeyset: sealedKeyset)
-        let (auk, login) = try deriveAccountKeys(masterPassword, secretKey: secretKey, username: username,
-                                                 salt: head.salt, passes: head.passes, memoryKib: head.memoryKib,
-                                                 lanes: head.lanes)
+        let (auk, login, _) = try deriveAccountKeys(masterPassword, secretKey: secretKey, username: username,
+                                                    salt: head.salt, passes: head.passes, memoryKib: head.memoryKib,
+                                                    lanes: head.lanes)
         return (keyset, try sealKeyset(key: auk, keyset: keyset, salt: head.salt, kdf: KDF_ARGON2ID,
                                        passes: head.passes, memoryKib: head.memoryKib, lanes: head.lanes),
                 login, oldLogin)
@@ -969,14 +1023,15 @@ public enum AccountCrypto {
         }
     }
 
-    /// The same keyset under a new password, with a fresh salt: (sealed, login key).
+    /// The same keyset under a new password, with a fresh salt: (sealed, login key, login seed).
     public static func resealWithNewPassword(username: String, keyset: Keyset, newPassword: String, secretKey: Data,
                                              passes: Int = ARGON2_PASSES, memoryKib: Int = ARGON2_MEMORY_KIB,
-                                             lanes: Int = ARGON2_LANES) throws -> (sealed: String, loginKey: Data) {
+                                             lanes: Int = ARGON2_LANES) throws
+        -> (sealed: String, loginKey: Data, loginSeed: Data) {
         let salt = randomBytes(SALT_LEN)
-        let (auk, login) = try deriveAccountKeys(newPassword, secretKey: secretKey, username: username, salt: salt,
-                                                 passes: passes, memoryKib: memoryKib, lanes: lanes)
+        let (auk, login, seed) = try deriveAccountKeys(newPassword, secretKey: secretKey, username: username, salt: salt,
+                                                       passes: passes, memoryKib: memoryKib, lanes: lanes)
         return (try sealKeyset(key: auk, keyset: keyset, salt: salt, kdf: KDF_ARGON2ID, passes: passes,
-                               memoryKib: memoryKib, lanes: lanes), login)
+                               memoryKib: memoryKib, lanes: lanes), login, seed)
     }
 }

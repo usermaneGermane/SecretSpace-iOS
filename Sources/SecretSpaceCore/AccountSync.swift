@@ -557,26 +557,66 @@ public enum AccountSync {
         return try AccountServer(found.text("url")!, caFile: found.text("ca_file") ?? "")
     }
 
+    /// An account from before 6.0, just logged in: hand in the public key of its
+    /// login, after which the session is a full one.
+    private static func enrol(_ server: AccountServer, _ username: String, _ keyset: Keyset, _ loginKey: Data,
+                              _ loginSeed: Data) throws {
+        do {
+            try server.putLoginKey(username, keyset, loginSeed)
+        } catch let e as Conflict409 {
+            // Another device was quicker, with the login of another password: then
+            // this one fails now, as it should. Else the server is in step.
+            server.logout()
+            if try server.login(username, loginKey, loginSeed) { throw e }
+        }
+    }
+
+    /// Log in, and hand in the login's public key where the server has none: an
+    /// account from before 6.0, at the first login of its first device. A server
+    /// that had it before is refused (LoginForgotten) unless the user said to
+    /// `registerAgain`.
+    private static func logIn(_ server: AccountServer, _ account: Account, registerAgain: Bool) throws {
+        guard let login = account.loginKey, let seed = account.loginSeed else {
+            throw SyncError("Lock and unlock the account once, then sync.")
+        }
+        if try !server.login(account.username, login, seed) { return }
+        do {
+            // AutoFill writes no account file, so it could not remember that the server has it.
+            if account.store.readOnly { throw SyncError("Open SecretSpace and sync once.") }
+            if account.loginKnown(server.url) && !registerAgain { throw LoginForgotten() }
+            try enrol(server, account.username, account.keyset, login, seed)
+        } catch {
+            server.logout()                             // a session that can do next to nothing is not left behind
+            throw error
+        }
+    }
+
     /// A server session for an open account. It logs itself in again, once,
     /// when the session ends half-way (`AccountServer.relogin`), so one sync
-    /// is one login however many vaults it covers.
-    public static func loggedIn(_ account: Account, _ server: AccountServer? = nil) throws -> AccountServer {
+    /// is one login however many vaults it covers. `registerAgain`: the user
+    /// confirmed what LoginForgotten asks about; it counts for the first login
+    /// only.
+    public static func loggedIn(_ account: Account, _ server: AccountServer? = nil,
+                                registerAgain: Bool = false) throws -> AccountServer {
         try account.requireNames()                     // no known contacts to check anyone's keys against
         let session = try server ?? serverFor(account)
-        if account.loginKey == nil { throw SyncError("Lock and unlock the account once, then sync.") }
+        if account.loginKey == nil || account.loginSeed == nil { throw SyncError("Lock and unlock the account once, then sync.") }
         try session.checkApi()
         account.serverVersion = session.version
-        let logIn: () throws -> Void = { [unowned session] in
-            guard let login = account.loginKey else { throw SyncError("Lock and unlock the account once, then sync.") }
+        let again: (Bool) throws -> Void = { [unowned session] registerAgain in
             do {
-                try session.login(account.username, login)
+                try logIn(session, account, registerAgain: registerAgain)
             } catch is LoginFailed {
                 throw LoginFailed("The server did not accept this account's login. If the master password was changed " +
                                   "on another device, sign in from the server again with the new password.")
             }
+            do { try account.noteLoginKnown(session.url) } catch {
+                session.logout()
+                throw error
+            }
         }
-        try logIn()
-        session.relogin = logIn
+        try again(registerAgain)
+        session.relogin = { try again(false) }
         return session
     }
 
@@ -608,10 +648,14 @@ public enum AccountSync {
     /// account already (put there from another device) the login simply
     /// works; otherwise it is made there with the server's token as the
     /// sign-up code. Returns "created" or "joined". Nothing is remembered
-    /// unless it worked; the next Sync puts the vaults there.
+    /// unless it worked; the next Sync puts the vaults there. `registerAgain`: as
+    /// for `loggedIn`.
     @discardableResult
-    public static func connect(_ account: Account, _ url: String, _ caFile: String, _ signUpCode: String) throws -> String {
-        guard let login = account.loginKey else { throw SyncError("Lock and unlock the account once, then connect.") }
+    public static func connect(_ account: Account, _ url: String, _ caFile: String, _ signUpCode: String,
+                               registerAgain: Bool = false) throws -> String {
+        guard let login = account.loginKey, let seed = account.loginSeed else {
+            throw SyncError("Lock and unlock the account once, then connect.")
+        }
         try account.requireNames()
         let server = try AccountServer(Py.strip(url), caFile: caFile)
         try server.checkApi()
@@ -620,7 +664,7 @@ public enum AccountSync {
         do {
             defer { server.logout() }
             do {
-                try server.login(account.username, login)
+                try logIn(server, account, registerAgain: registerAgain)
             } catch is LoginFailed {
                 if Py.strip(signUpCode).isEmpty {
                     throw LoginFailed("The server has no such account yet. Enter the server's sign-up code to create it there.")
@@ -631,6 +675,7 @@ public enum AccountSync {
                 try signUp(server, Py.strip(signUpCode), account.username, .object([
                     ("username", .string(account.username)),
                     ("login_key", .string(AccountCrypto.b64(login))),
+                    ("login_public", .string(try AccountCrypto.loginPublicOf(seed))),
                     ("keyset", .string(files["keyset"]!)),
                     ("recovery", .string(files["recovery"]!)),
                 ] + (files["recovery_sig"]!.isEmpty ? [] : [("recovery_sig", .string(files["recovery_sig"]!))]) + [
@@ -641,7 +686,7 @@ public enum AccountSync {
                     // The four post-quantum fields: a 5.0 server requires them.
                 ] + (try AccountCrypto.signPqKeys(account.keyset, account.username)).sorted { $0.key < $1.key }
                     .map { ($0.key, JSON.string($0.value)) }))
-                try server.login(account.username, login)
+                if try server.login(account.username, login, seed) { throw LoginForgotten() }      // it got it a moment ago
                 outcome = "created"
             }
             try checkPersonalVault(server, account.username, account.personalId)
@@ -650,6 +695,7 @@ public enum AccountSync {
         }
         try account.setServer(server.url, caFile: caFile)
         try account.setPqPublished(published)              // (after: a new server forgets it)
+        try account.noteLoginKnown(server.url)
         return outcome
     }
 
@@ -973,7 +1019,9 @@ public enum AccountSync {
         if account.server == nil { return try account.changePassword(newPassword) }
         let server = try loggedIn(account)
         defer { server.logout() }
-        try account.changePassword(newPassword) { sealed, login in try server.putKeyset(login, sealed) }
+        try account.changePassword(newPassword) { sealed, login, seed in
+            try server.putKeyset(account.username, account.keyset, login, seed, sealed)
+        }
     }
 
     /// Settings -> Sync when I unlock: on this device, off until turned on (the PC's sync_on_unlock).
@@ -1237,8 +1285,13 @@ public enum AccountSync {
     /// this device already keeps the account's Secret Key. An account no
     /// device has converted from SecretSpace 3 yet is refused
     /// (NeedsConversion): the phone leaves that to a PC.
+    ///
+    /// An account from before 6.0 hands in its login's public key here, unless
+    /// this phone (or the caller: `loginKnown`) knows that the server has it:
+    /// LoginForgotten, until the user says `registerAgain`.
     public static func signIn(_ store: AccountStore, _ url: String, _ caFile: String, _ username: String,
-                              _ password: String, _ secretKeyText: String? = nil) throws -> SignedIn {
+                              _ password: String, _ secretKeyText: String? = nil, registerAgain: Bool = false,
+                              loginKnown: Bool = false) throws -> SignedIn {
         let server = try AccountServer(url, caFile: caFile)
         try server.checkApi()
         let pre = try server.prelogin(username)
@@ -1262,16 +1315,17 @@ public enum AccountSync {
         } catch {
             throw cannotUse
         }
-        let (auk, login) = try AccountCrypto.deriveAccountKeys(password, secretKey: secret, username: name, salt: salt,
-                                                               passes: cost[0], memoryKib: cost[1], lanes: cost[2])
+        let (auk, login, seed) = try AccountCrypto.deriveAccountKeys(password, secretKey: secret, username: name, salt: salt,
+                                                                     passes: cost[0], memoryKib: cost[1], lanes: cost[2])
+        let enrolling: Bool
         do {
-            try server.login(name, login)
+            enrolling = try server.login(name, login, seed)
         } catch is LoginFailed {
             let oldLogin = try AccountCrypto.deriveAccountKeys(password, secretKey: secret, username: name, salt: salt,
                                                                passes: cost[0], memoryKib: cost[1], lanes: cost[2],
                                                                fmt: AccountCrypto.OLD).login
             do {
-                try server.login(name, oldLogin)
+                try server.login(name, oldLogin, seed)
             } catch is LoginFailed {
                 throw LoginFailed("Wrong username, master password or Secret Key.")
             }
@@ -1279,18 +1333,25 @@ public enum AccountSync {
             throw NeedsConversion(username: name)
         }
         defer { server.logout() }
-        let me = try server.me()
+        var me = try server.me()
         let keyset: Keyset
         do {
             keyset = try AccountCrypto.openKeyset(key: auk, blob: me.text("keyset") ?? "")
         } catch is CryptoError {
             throw SyncError("The server's copy of the account does not open with these details. Nothing was changed.")
         }
+        if enrolling {
+            if !registerAgain, try loginKnown || store.loginKnownHere(name, keyset, server.url) { throw LoginForgotten() }
+            try enrol(server, name, keyset, login, seed)
+            // The whole of it: it was cut until now. The keyset stays the one that opened, never one unseen.
+            me = try server.me().with(("keyset", me["keyset"]!))
+        }
         let hadIt = store.accountExists(name)
         var u = Substring(url)
         while u.hasSuffix("/") { u = u.dropLast() }
-        let account = try store.adoptFromServer(name, me, keyset, secret, login, password,
+        let account = try store.adoptFromServer(name, me, keyset, secret, login, seed, password,
                                                 .object([("url", .string(String(u))), ("ca_file", .string(caFile))]))
+        try account.noteLoginKnown(server.url)
         var data: Obj? = nil
         if !hadIt || !account.hasVaultFile {
             let stored = try server.getVault(me.text("personal_vault")!)

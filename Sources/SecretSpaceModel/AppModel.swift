@@ -73,6 +73,22 @@ public final class Question {
     }
 }
 
+/// LoginForgotten, put to the user (6.0; the PC's account_sync_ui.ask_register_again):
+/// only they can find out whether a backup from before 6.0 was put back.
+/// `again` does what was asked for once more, and hands the login in again.
+/// Asked only for what the user started (Sync, Sync server, signing in); a sync
+/// that runs by itself says it in a message.
+public struct LoginQuestion {
+    public static let title = "The server has forgotten this login"
+    public static let text = "This account has logged in to this server with SecretSpace 6.0 before. The server now says " +
+        "that it does not know that login.\n\nThis is right only if the server's admin put back a backup from before the " +
+        "update to 6.0. Ask them first. If they did, choose “Register again”.\n\nIf nobody put back a backup, choose " +
+        "“Cancel”: this may not be the real server. Your vaults stay on this phone either way."
+    public static let yes = "Register again"
+    static let notSynced = "Not synced: the server does not know this account's login any more"
+    let again: () -> Void
+}
+
 /// The app's one state (Android's AppState): what is open, which screen
 /// shows, what is running. SwiftUI reads the observed properties; `version`
 /// changes whenever the open account's data does, so lists that read it are
@@ -130,6 +146,8 @@ public final class AppModel {
         public let failed: [String]
         public let others: [String]
     }
+    /// The server says it does not know the account's login any more: the question is up (LoginQuestion).
+    public private(set) var loginQuestion: LoginQuestion? = nil
     /// Vaults of this account a sync found not on the server (any more): the dialog that lets the user decide.
     public internal(set) var goneVaults: [String] = []
     /// An unencrypted address of another machine was entered: the dialog about it is up, and nothing is sent yet.
@@ -179,16 +197,21 @@ public final class AppModel {
 
     /// Run `work` off the main thread with a line saying what is happening; errors become the message.
     /// One thing at a time: with the account open, what is asked for meanwhile is refused in words.
-    public func run(_ what: String, _ work: @escaping () throws -> Void) {
+    /// `again` does the same once more, now registering the login again; asked first when the server has forgotten
+    /// it (LoginForgotten). Without it that is a message like any other.
+    public func run(_ what: String, again: (() -> Void)? = nil, _ work: @escaping () throws -> Void) {
         if let busy {
             if open != nil { say(Self.stillRunning(busy)) }
             return
         }
         busy = what
+        let account = open
         services.worker.background {
             var failure: String? = nil
-            var away = false
-            do { try work() } catch {
+            var away = false, forgotten = false
+            do { try work() } catch is LoginForgotten where again != nil {
+                forgotten = true
+            } catch {
                 failure = errorText(error)
                 away = error is ServerUnreachable
             }
@@ -196,6 +219,8 @@ public final class AppModel {
                 if let failure { self.message = failure }
                 if away && self.open != nil { self.offline = true }
                 self.busy = nil
+                // not over the lock screen
+                if forgotten, let again, self.open === account { self.loginQuestion = LoginQuestion(again: again) }
                 self.changed()
             }
         }
@@ -240,12 +265,13 @@ public final class AppModel {
     }
 
     private func signInNow(url: String, certificate: URL?, username: String, password: String, kit: String,
-                           onNeedsKit: @escaping () -> Void) {
-        run("Signing in…") {
+                           registerAgain: Bool = false, onNeedsKit: @escaping () -> Void) {
+        run("Signing in…", again: { self.signInNow(url: url, certificate: certificate, username: username, password: password,
+                                                   kit: kit, registerAgain: true, onNeedsKit: onNeedsKit) }) {
             let ca = try certificate.map { try self.keepCertificate($0, url) } ?? ""
             do {
                 let signed = try AccountSync.signIn(self.store, Self.trim(url), ca, Self.trim(username), password,
-                                                    Self.blank(kit) ? nil : kit)
+                                                    Self.blank(kit) ? nil : kit, registerAgain: registerAgain)
                 let account = try OpenAccount(signed.account)
                 self.ui { self.synced(account) }             // signing in brought everything
                 try self.opened(account, password)
@@ -660,6 +686,7 @@ public final class AppModel {
         offline = false
         serverAway = nil
         syncTrouble = nil
+        loginQuestion = nil
         goneVaults = []
         plainHttp = nil
         let name = open?.account.username
@@ -702,13 +729,15 @@ public final class AppModel {
         run(what) { try work(account) }
     }
 
-    public func sync() {
+    public func sync() { syncAll() }
+
+    private func syncAll(registerAgain: Bool = false) {
         guard let account = open else { return }
         if account.account.server == nil { return say("This account is not on a server.") }
         if checking { return say("A sync is already running") }
-        run("Syncing…") {
+        run("Syncing…", again: { self.syncAll(registerAgain: true) }) {
             do {
-                let text = try self.syncNow(account)
+                let text = try self.syncNow(account, registerAgain: registerAgain)
                 // not over the lock screen, nor beside the dialog that says it all
                 self.ui { if self.open === account { self.message = self.syncTrouble == nil ? text : nil } }
             } catch let e as ServerUnreachable {
@@ -721,9 +750,16 @@ public final class AppModel {
         }
     }
 
+    /// The answer to `loginQuestion`. A yes counts for one login; a no changes nothing.
+    public func answerLogin(registerAgain: Bool) {
+        guard let question = loginQuestion else { return }
+        loginQuestion = nil
+        if registerAgain { question.again() } else if open != nil { say(LoginQuestion.notSynced) }
+    }
+
     /// One Sync of every vault; what it did, in lines. Conflicts are asked in `question`. On the worker thread.
-    func syncNow(_ account: OpenAccount) throws -> String {
-        let report = try account.sync { name, result in
+    func syncNow(_ account: OpenAccount, registerAgain: Bool = false) throws -> String {
+        let report = try account.sync(registerAgain: registerAgain) { name, result in
             let asked = Question(name, result)
             self.ui {
                 // Locked while the sync ran: left for the next Sync, nothing is shown over the lock screen.
@@ -799,14 +835,16 @@ public final class AppModel {
         agreed(to: url) { self.connectNow(url: url, certificate: certificate, code: code) }
     }
 
-    private func connectNow(url: String, certificate: URL?, code: String) {
+    private func connectNow(url: String, certificate: URL?, code: String, registerAgain: Bool = false) {
         guard let account = open else { return }
-        run("Connecting to the server…") {
+        run("Connecting to the server…", again: {
+            self.connectNow(url: url, certificate: certificate, code: code, registerAgain: true)
+        }) {
             let address = Self.trim(url)
             let kept = account.account.server?.text("ca_file") ?? ""
             let ca = try certificate.map { try self.keepCertificate($0, address) } ?? kept
             let editing = account.account.server != nil
-            let outcome = try AccountSync.connect(account.account, address, ca, code)
+            let outcome = try AccountSync.connect(account.account, address, ca, code, registerAgain: registerAgain)
             self.ui {
                 self.screen = .vault
                 self.busy = "Syncing…"

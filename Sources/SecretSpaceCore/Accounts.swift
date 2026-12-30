@@ -153,12 +153,16 @@ public final class AccountStore {
 
     /// An open account's settings, written with the Secret Key record that is
     /// on disk NOW: an account opened before that record was renewed must not
-    /// put its old one back. Returns what was written.
+    /// put its old one back. The same goes for the servers that know the login
+    /// (LoginsKnown): none is ever forgotten. Returns what was written.
     func writeSettings(_ username: String, _ info: JSON, _ key: Data) throws -> JSON {
         if readOnly { return info }
         return try Self.locked {
             var fresh = info
-            if let stored = (try? readAnyInfo(username))?["secret_key"] { fresh = info.with(("secret_key", stored)) }
+            if let stored = try? readAnyInfo(username) {      // else not written yet, or unreadable: as the caller has it
+                if let record = stored["secret_key"] { fresh = fresh.with(("secret_key", record)) }
+                fresh = LoginsKnown.adding((try? SealedInfo.open(stored, key, username)).map(LoginsKnown.of) ?? [], to: fresh)
+            }
             try writeInfo(username, fresh, key)
             return fresh
         }
@@ -194,12 +198,14 @@ public final class AccountStore {
 
     /// An account whose keyset is open, with `stored`'s names read; if they
     /// are damaged, it says so (Account.namesDamaged).
-    private func opened(_ username: String, _ stored: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data) throws -> Account {
+    private func opened(_ username: String, _ stored: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data,
+                        _ loginSeed: Data) throws -> Account {
         do {
             let info = try SealedInfo.open(stored, try SealedInfo.key(keyset), username)
-            return try Account(self, username, info, keyset, secret, loginKey)
+            return try Account(self, username, info, keyset, secret, loginKey, loginSeed)
         } catch is NamesDamaged {
-            return try Account(self, username, SealedInfo.withoutSealed(stored), keyset, secret, loginKey, namesDamaged: true)
+            return try Account(self, username, SealedInfo.withoutSealed(stored), keyset, secret, loginKey, loginSeed,
+                               namesDamaged: true)
         }
     }
 
@@ -233,7 +239,8 @@ public final class AccountStore {
             }
         }
         let better = typed == nil ? upgradeSecret(username, info, secret, password) : nil
-        let account = try self.opened(username, better ?? info, opened.keyset, secret, opened.loginKey)
+        let account = try self.opened(username, better ?? info, opened.keyset, secret, opened.loginKey,
+                                      opened.loginSeed)
         account.secretKeyUpgraded = better != nil
         if !SealedInfo.isSealed(better ?? info) { sealOldInfo(username, try SealedInfo.key(opened.keyset)) }
         return account
@@ -269,7 +276,7 @@ public final class AccountStore {
     /// are damaged they stay so (Account.namesDamaged): signing in again is not
     /// how the known contacts are forgotten.
     public func adoptFromServer(_ username: String, _ me: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data,
-                                _ password: String, _ server: JSON) throws -> Account {
+                                _ loginSeed: Data, _ password: String, _ server: JSON) throws -> Account {
         try requireWritable()
         guard let vaultId = me.text("personal_vault"), Self.validVaultId(vaultId) else {
             throw StateError("The server's answer about this account cannot be used. Nothing was changed.")
@@ -291,7 +298,7 @@ public final class AccountStore {
                 try Disk.writeText(folder.appendingPathComponent(Self.KEYSET_FILE), me.text("keyset") ?? "")
                 _ = try receiveRecovery(username, keyset, .emptyObject, me.text("recovery"), me.text("recovery_sig"))
                 try writeStored(username, stored)
-                return try opened(username, stored, keyset, secret, loginKey)
+                return try opened(username, stored, keyset, secret, loginKey, loginSeed)
             }
         } else if folder.exists {
             throw StateError("A folder for \u{201C}\(username)\u{201D} is already there (\(folder.path)) but holds no " +
@@ -314,7 +321,20 @@ public final class AccountStore {
         try Disk.writeText(folder.appendingPathComponent(Self.KEYSET_FILE), me.text("keyset") ?? "")
         info = try receiveRecovery(username, keyset, info, me.text("recovery"), me.text("recovery_sig"))
         try writeInfo(username, info, key)                  // last: it makes it an account
-        return try Account(self, username, info, keyset, secret, loginKey)
+        return try Account(self, username, info, keyset, secret, loginKey, loginSeed)
+    }
+
+    /// Account.loginKnown for a sign-in: the account may be on this phone
+    /// already, and is not open yet. `keyset` is its open one. When what the
+    /// phone kept is damaged nobody can tell, so the user is asked.
+    func loginKnownHere(_ username: String, _ keyset: Keyset, _ url: String) throws -> Bool {
+        guard accountExists(username) else { return false }
+        do {
+            let info = try SealedInfo.open(try readAnyInfo(username), try SealedInfo.key(keyset), username)
+            return LoginsKnown.of(info).contains(Servers.name(url))
+        } catch is NamesDamaged {
+            return true
+        }
     }
 
     /// The recovery copy on this phone (an account in the format of SecretSpace 3 is not opened here).
@@ -516,6 +536,23 @@ public final class VaultFile {
     }
 }
 
+/// account.json's "logins_known": the servers this account has logged in to
+/// with a signature from this phone (6.0), as Servers.name writes them. Such a
+/// server has the login's public key, and one that asks for it again is not
+/// believed (LoginForgotten). Sealed like the other names, never cleared.
+enum LoginsKnown {
+    static let FIELD = "logins_known"
+
+    static func of(_ info: JSON) -> [String] { (info[FIELD]?.arrayValue ?? []).compactMap { $0.stringValue } }
+
+    static func adding(_ more: [String], to info: JSON) -> JSON {
+        let known = of(info)
+        var all = known
+        for name in more where !all.contains(name) { all.append(name) }
+        return all.count == known.count ? info : info.with((FIELD, .array(all.map { .string($0) })))
+    }
+}
+
 /// An unlocked account: its keys in memory, its files on disk (accounts.Account).
 public final class Account {
     public let store: AccountStore
@@ -531,6 +568,8 @@ public final class Account {
     private let secret: Data
     /// What logs this account in to its server; only ever in memory.
     public var loginKey: Data?
+    /// ... and what signs that login (6.0): kept exactly like it.
+    public var loginSeed: Data?
     private var vaultKeys: [String: Data] = [:]
     let tooNew = TooNew()
     public var serverVersion: String? = nil
@@ -540,7 +579,7 @@ public final class Account {
     private let personalKey: Data
 
     init(_ store: AccountStore, _ username: String, _ info: JSON, _ keyset: Keyset, _ secret: Data, _ loginKey: Data?,
-         namesDamaged: Bool = false) throws {
+         _ loginSeed: Data?, namesDamaged: Bool = false) throws {
         self.namesDamaged = namesDamaged
         namesKey = try SealedInfo.key(keyset)
         self.store = store
@@ -549,6 +588,7 @@ public final class Account {
         self.keyset = keyset
         self.secret = secret
         self.loginKey = loginKey
+        self.loginSeed = loginSeed
         folder = try store.accountDir(username).appendingPathComponent(AccountStore.VAULTS_DIR)
         personalKey = try AccountCrypto.unb64(keyset["personal_vault_key"], "vault key")
     }
@@ -578,7 +618,10 @@ public final class Account {
     /// file, unread: the keys of such a vault are in it.
     public func forgetNames() throws {
         if !namesDamaged || store.readOnly { return }
-        info = try store.writeSettings(username, info.with(("fingerprints_seen", .emptyObject), ("vaults", .emptyObject)),
+        // Which servers know its login was in there too: the one it is on is taken for known, so that a server which
+        // asks for the login again is put to the user.
+        let known = LoginsKnown.adding((server?.text("url")).map { [Servers.name($0)] } ?? [], to: info)
+        info = try store.writeSettings(username, known.with(("fingerprints_seen", .emptyObject), ("vaults", .emptyObject)),
                                        namesKey)
         namesDamaged = false
     }
@@ -991,6 +1034,16 @@ public final class Account {
         return s
     }
 
+    /// Has this account logged in with a signature to the server at `url` from this phone (LoginsKnown)?
+    func loginKnown(_ url: String) -> Bool { LoginsKnown.of(info).contains(Servers.name(url)) }
+
+    /// This server has the login's public key. Never forgotten, also when the
+    /// account leaves the server and comes back. (While the names are damaged
+    /// nothing is written; `forgetNames` sees to it.)
+    func noteLoginKnown(_ url: String) throws {
+        if !namesDamaged && !loginKnown(url) { try writeInfo(LoginsKnown.adding([Servers.name(url)], to: info)) }
+    }
+
     /// Remember the server (nil forgets it); account.json only (the PC's
     /// Account.set_server). The same server at a changed address keeps what
     /// this device knows about its vaults there; another server, or none,
@@ -1019,18 +1072,19 @@ public final class Account {
     }
 
     /// The same keyset under a new password; the vault files are not touched.
-    /// `beforeWrite(sealedKeyset, loginKey)` runs first (AccountSync tells
+    /// `beforeWrite(sealedKeyset, loginKey, loginSeed)` runs first (AccountSync tells
     /// the server there): if it throws, nothing changes here either.
-    public func changePassword(_ newPassword: String, beforeWrite: ((String, Data) throws -> Void)? = nil) throws {
+    public func changePassword(_ newPassword: String, beforeWrite: ((String, Data, Data) throws -> Void)? = nil) throws {
         try store.requireWritable()
-        let (sealed, login) = try AccountCrypto.resealWithNewPassword(username: username, keyset: keyset,
-                                                                      newPassword: newPassword, secretKey: secret)
-        try beforeWrite?(sealed, login)
+        let (sealed, login, seed) = try AccountCrypto.resealWithNewPassword(username: username, keyset: keyset,
+                                                                            newPassword: newPassword, secretKey: secret)
+        try beforeWrite?(sealed, login, seed)
         let record = try store.secrets.protect(secret, username: username, password: newPassword)
         try Disk.writeText(try store.path(username, AccountStore.KEYSET_FILE), sealed)
         try store.writeSecretRecord(username, record)    // only the record: the names stay as they are, damaged ones too
         info = info.with(("secret_key", record))
         loginKey = login
+        loginSeed = seed
     }
 
     public func checkPassword(_ password: String) -> Bool {

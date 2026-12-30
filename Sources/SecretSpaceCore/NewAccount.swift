@@ -17,6 +17,7 @@ public final class NewAccount {
     private let keyset: Keyset
     private let secret: Data
     private let loginKey: Data
+    private let loginSeed: Data
     private let sealedKeyset: String
     private let sealedRecovery: String
     public let secretKeyText: String
@@ -25,10 +26,10 @@ public final class NewAccount {
     private let vaultId: Data = AccountCrypto.newVaultId()
     public let fingerprint: String
 
-    private init(_ username: String, _ password: String, _ keyset: Keyset, _ secret: Data, _ loginKey: Data,
+    private init(_ username: String, _ password: String, _ keyset: Keyset, _ secret: Data, _ loginKey: Data, _ loginSeed: Data,
                  _ sealedKeyset: String, _ sealedRecovery: String, _ secretKeyText: String, _ recoveryPhrase: String) throws {
         self.username = username; self.password = password; self.keyset = keyset; self.secret = secret
-        self.loginKey = loginKey; self.sealedKeyset = sealedKeyset; self.sealedRecovery = sealedRecovery
+        self.loginKey = loginKey; self.loginSeed = loginSeed; self.sealedKeyset = sealedKeyset; self.sealedRecovery = sealedRecovery
         self.secretKeyText = secretKeyText; self.recoveryPhrase = recoveryPhrase
         fingerprint = try AccountCrypto.ownFingerprint(keyset)
     }
@@ -43,11 +44,11 @@ public final class NewAccount {
         if store.accountExists(name) { throw StateError("There is already an account \u{201C}\(name)\u{201D}.") }
         let secret = ac.newSecretKey()
         let salt = ac.randomBytes(16)
-        let (auk, login) = try ac.deriveAccountKeys(password, secretKey: secret, username: name, salt: salt,
-                                                    passes: passes, memoryKib: memoryKib, lanes: lanes)
+        let (auk, login, seed) = try ac.deriveAccountKeys(password, secretKey: secret, username: name, salt: salt,
+                                                          passes: passes, memoryKib: memoryKib, lanes: lanes)
         let keyset = ac.newKeyset()
         let phrase = ac.newRecoveryPhrase()
-        return try NewAccount(name, password, keyset, secret, login,
+        return try NewAccount(name, password, keyset, secret, login, seed,
                               try ac.sealKeyset(key: auk, keyset: keyset, salt: salt, kdf: ac.KDF_ARGON2ID, passes: passes,
                                                 memoryKib: memoryKib, lanes: lanes),
                               try ac.sealRecovery(phrase: phrase, username: name, keyset: keyset),
@@ -79,18 +80,26 @@ public final class NewAccount {
         try server.checkApi()
         if store.accountExists(username) { throw StateError("There is already an account \u{201C}\(username)\u{201D}.") }
         defer { server.logout() }
+        let enrol: Bool
         do {
-            try server.login(username, loginKey)
+            enrol = try server.login(username, loginKey, loginSeed)
         } catch is LoginFailed {
             if Py.strip(signUpCode).isEmpty { throw LoginFailed("Enter the server's sign-up code to create the account there.") }
             // A 5.0 server takes a new account only with its post-quantum keys (decision I: not before iOS 26).
             if !AccountCrypto.pqAvailable { throw SyncError(AccountCrypto.PQ_SIGN_UP_NEEDS_IOS) }
             try signUp(server, Py.strip(signUpCode))
-            try server.login(username, loginKey)
+            enrol = try server.login(username, loginKey, loginSeed)
+        }
+        // The account was made there with its login signature, now or at the try before this one: no backup from
+        // before 6.0 can be the reason, so there is nothing to ask.
+        if enrol {
+            throw SyncError("The server says that it does not know the login of the account it has just made. This may " +
+                            "not be the real server. Nothing was written on this phone.")
         }
         try AccountSync.checkPersonalVault(server, username, vaultId.hex)
         let account = try write(store, pw, .object([("url", .string(server.url)), ("ca_file", .string(caFile))]))
         password = nil
+        try account.noteLoginKnown(server.url)
         // Made with its post-quantum keys (5.0); an earlier try's account without them gets them now.
         do {
             try AccountSync.publishPqKeys(account, server)
@@ -104,6 +113,7 @@ public final class NewAccount {
         try AccountSync.signUp(server, code, username, .object([
             ("username", .string(username)),
             ("login_key", .string(AccountCrypto.b64(loginKey))),
+            ("login_public", .string(try AccountCrypto.loginPublicOf(loginSeed))),
             ("keyset", .string(sealedKeyset)),
             ("recovery", .string(sealedRecovery)),
             ("recovery_sig", .string(try AccountCrypto.signRecovery(keyset, username, sealedRecovery))),
@@ -153,7 +163,7 @@ public final class NewAccount {
             ])
             try Disk.writeText(folder.appendingPathComponent(AccountStore.KEYSET_FILE), sealedKeyset)
             try Disk.writeText(folder.appendingPathComponent(AccountStore.RECOVERY_FILE), sealedRecovery)
-            let account = try Account(store, username, info, keyset, secret, loginKey)
+            let account = try Account(store, username, info, keyset, secret, loginKey, loginSeed)
             try account.saveVault(Entries.emptyVault())
             try store.writeInfo(username, info, try SealedInfo.key(keyset))
             return account

@@ -87,10 +87,11 @@ final class PqSign2Tests: XCTestCase {
         }
 
         override func request(_ method: String, _ path: String, _ body: JSON? = nil,
-                              headers: [String: String] = [:]) throws -> JSON {
+                              headers: [String: String] = [:],
+                              signed: SignedBody? = nil) throws -> JSON {
             let out = noRotatePq && path.hasSuffix("/rotate") ? body?.without("key_sigs_pq") : body
             sent.append((method, path, out))
-            return try super.request(method, path, out, headers: headers)
+            return try super.request(method, path, out, headers: headers, signed: signed)
         }
 
         /// Every call that carries or adds a post-quantum key signature.

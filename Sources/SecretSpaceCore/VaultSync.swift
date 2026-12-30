@@ -51,6 +51,12 @@ public enum Servers {
         return Identity(host: host.lowercased(), port: port, path: String(p))
     }
 
+    /// A server by `identity`, as "logins_known" lists it: `[host]:port/path` (the PC's accounts._server_name).
+    static func name(_ url: String) -> String {
+        let there = identity(url)
+        return "[\(there.host)]:\(there.port.map(String.init) ?? "None")\(there.path)"
+    }
+
     public static func same(_ a: String?, _ b: String?) -> Bool {
         guard let a, let b, !a.isEmpty, !b.isEmpty else { return false }
         return identity(a) == identity(b)

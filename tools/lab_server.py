@@ -15,15 +15,23 @@ of what the iPhone core wrote.
 4. Opens the phone's account folder with the PC's code, account.json with
    its sealed names (5.1.8, the PC's 5.3.7) as it is: the same vaults,
    nothing left to merge, and the vault the phone made reaches alice's PC.
+
+For the login of 6.0 (LoginServerTests) there are two servers more: a
+dishonest one with a certificate of its own that passes every call on to the
+real one ("relay_*"), and one that starts as a real 5.4 server with an
+account on two devices and then becomes a 6.0 one on the same store ("five_*").
+tools/swap_server.py runs beside them, for LoginConnectionTests.
 """
 
 import base64
 import copy
-import datetime
-import ipaddress
+import hashlib
+import http.client
+import http.server
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -44,6 +52,7 @@ PC = os.path.abspath(sys.argv[1])
 COMMAND = sys.argv[split + 1:]
 sys.path.insert(0, PC)
 sys.path.insert(0, os.path.join(PC, "tests", "sync_server"))
+sys.path.insert(0, os.path.join(PC, "tests", "sync_server_old"))
 
 import account_crypto                                              # noqa: E402
 import account_sync                                                # noqa: E402
@@ -51,38 +60,17 @@ import accounts                                                    # noqa: E402
 import changelog                                                   # noqa: E402
 import recovery                                                    # noqa: E402
 import secretspace_server                                          # noqa: E402
+import secretspace_server_5_4_0                                    # noqa: E402
+import sync_client                                                 # noqa: E402
 import vault                                                       # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import swap_server                                                 # noqa: E402
+from swap_server import certificate                                # noqa: E402
 
 # What the PC tests do too: accounts cheap to open, the format unchanged.
 account_crypto.ARGON2_MEMORY_KIB = 64
 account_crypto.ARGON2_PASSES = 1
-
-
-def certificate(folder, name):
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import NameOID
-    key = ec.generate_private_key(ec.SECP256R1())
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SecretSpace sync server")])
-    now = datetime.datetime.now(datetime.timezone.utc)
-    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(minutes=5))
-            .not_valid_after(now + datetime.timedelta(days=2))
-            .add_extension(x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address("127.0.0.1")), x509.DNSName("localhost")]), False)
-            .add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
-            .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), False)
-            .sign(key, hashes.SHA256()))
-    cert_path = os.path.join(folder, name + ".crt")
-    key_path = os.path.join(folder, name + ".key")
-    with open(cert_path, "wb") as f:
-        f.write(cert.public_bytes(serialization.Encoding.PEM))
-    with open(key_path, "wb") as f:
-        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                  serialization.NoEncryption()))
-    return cert_path, key_path
 
 
 def device(name):
@@ -124,6 +112,120 @@ def sync_all(account):
     for vault_id in with_server(account, lambda s: account_sync.syncable_vaults(account, s)):
         sync_vault(account, vault_id)
     return changes
+
+
+# ---------------------------------------------------------------------------
+# A dishonest server (6.0): what it gets, it tries at the real one
+# ---------------------------------------------------------------------------
+class Relay(http.server.BaseHTTPRequestHandler):
+    """Another server, with a certificate of its own, that passes every call
+    on to the real one. ``put_right``: it writes the real server's certificate
+    and address into what it passes on, all but the signature."""
+    passed, put_right = [], False
+
+    def _go(self):
+        size = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(size)) if size else None
+        real = SERVER["url"].removeprefix("https://")
+        if body and Relay.put_right and "certificate" in body:
+            with open(SERVER["ca_file"], encoding="ascii") as f:
+                shown = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
+            body.update(certificate=shown, origin=SERVER["url"])
+        conn = http.client.HTTPSConnection(real, timeout=10, context=ssl.create_default_context(
+            cafile=SERVER["ca_file"]))
+        conn.request(self.command, self.path, json.dumps(body) if body is not None else None,
+                     {k: v for k, v in self.headers.items()
+                      if k in ("Authorization", "If-Match", "Content-Type", sync_client.CLIENT_HEADER)})
+        reply = conn.getresponse()
+        data = reply.read()
+        conn.close()
+        Relay.passed.append([self.command, self.path, body, reply.status])
+        self.send_response(reply.status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_PUT = do_DELETE = _go
+
+    def log_message(self, *args):
+        pass
+
+
+def start_relay():
+    cert, key = certificate(LAB, "relay")
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return {"relay_url": f"https://127.0.0.1:{httpd.server_address[1]}", "relay_ca_file": cert}
+
+
+# ---------------------------------------------------------------------------
+# From 5.x to 6.0: a store that a real 5.4 server wrote
+# ---------------------------------------------------------------------------
+class App5(account_sync.AccountServer):
+    """The calls of SecretSpace 5.4: a login without a signature."""
+
+    def check_api(self):
+        self._heard(self.health())
+
+    def login(self, username, login_key, login_seed):
+        self.token = self._request("POST", "/v2/login", body={
+            "username": username, "login_key": base64.b64encode(login_key).decode()})["session"]
+        self._members, self._listed = {}, {}
+
+
+class Five:
+    """One at a time, each on a store of its own; plain http."""
+    count, httpd, port, root = 0, None, 0, ""
+
+    @classmethod
+    def serve(cls, module):
+        if cls.httpd is not None:
+            cls.httpd.shutdown()
+            cls.httpd.server_close()
+        module.Handler.log_message = lambda *args: None
+        cls.httpd = module.SyncServer(("127.0.0.1", cls.port), module.Handler)
+        cls.port = cls.httpd.server_address[1]          # the same one after the update
+        cls.httpd.store = module.Store(os.path.join(cls.root, "store"))
+        cls.httpd.token = TOKEN
+        os.makedirs(cls.httpd.store.root, exist_ok=True)
+        threading.Thread(target=cls.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        return f"http://127.0.0.1:{cls.port}"
+
+    @classmethod
+    def start(cls):
+        """fay on devices a and b, with an entry and a second vault, as 5.4 left them."""
+        cls.count += 1
+        cls.port, cls.root = 0, os.path.join(LAB, f"five-{cls.count}")
+        url = cls.serve(secretspace_server_5_4_0)
+        real, noted = account_sync.AccountServer, accounts.Account.note_login_known
+        account_sync.AccountServer, accounts.Account.note_login_known = App5, lambda self, url: None
+        homes = {}
+        try:
+            for name in ("a", "b"):
+                homes[name] = os.path.join(cls.root, name)
+                os.environ["SECRETSPACE_DATA_DIR"] = os.path.join(homes[name], "data")
+                if name == "a":
+                    made = accounts.prepare_account("fay", "fay's pass")
+                    fay = made.save()
+                    assert account_sync.connect(fay, url, "", TOKEN) == "created"
+                    add(fay, None, "Mail", "m41l")
+                    add(fay, fay.create_vault("Home").hex, "Router", "r0uter")
+                else:
+                    fay, _ = account_sync.sign_in(url, "", "fay", "fay's pass", made.secret_key_text)
+                sync_all(fay)
+        finally:
+            account_sync.AccountServer, accounts.Account.note_login_known = real, noted
+        return {"url": url, "username": "fay", "password": "fay's pass", "secret_key_text": made.secret_key_text,
+                "phrase": made.recovery_phrase, "homes": homes}
+
+
+def account_file(body):
+    """The server's record of an account: the lab server's, or (``five``) the updated one's."""
+    store = os.path.join(Five.root, "store") if body.get("five") else SERVER["store"]
+    return secretspace_server.AccountStore(store)._account_path(body["who"])
 
 
 def start_server(cert, key):
@@ -343,6 +445,30 @@ def pc_action(name, body):
         return {"outcome": "published" if who.pq_published else "",
                 "mlkem_public": base64.b64encode(account_crypto.mlkem_public_of(who.keyset)).decode(),
                 "mldsa_public": base64.b64encode(account_crypto.mldsa_public_of(who.keyset)).decode()}
+    # -- SecretSpace 6.0 (DESIGN-SEC-6.0.md, LoginServerTests) ----------------------------------
+    if name == "login_record":         # {who, five?}: the server's record of the account
+        with open(account_file(body), encoding="utf-8") as f:
+            return {"record": json.load(f)}
+    if name == "forget_login":         # {who, five?, field?}: as a backup from before 6.0: no login signature
+        with open(account_file(body), encoding="utf-8") as f:
+            record = json.load(f)
+        record.pop(body.get("field") or "login_public", None)
+        with open(account_file(body), "w", encoding="utf-8") as f:
+            json.dump(record, f)
+        return {}
+    if name == "relay_start":          # {put_right}: the dishonest server forgets what it passed on
+        Relay.passed, Relay.put_right = [], bool(body.get("put_right"))
+        return {}
+    if name == "relay_passed":         # {}: [[method, path, body, status], ...]
+        return {"passed": Relay.passed}
+    if name == "five_start":           # {}: fay on a real 5.4 server, on two devices
+        return Five.start()
+    if name == "five_update":          # {}: that server is 6.0 now, on the same store
+        Five.serve(secretspace_server)
+        return {}
+    if name == "public_urls":          # {urls}: what the admin of the updated 5.4 server entered
+        Five.httpd.public_urls = tuple(body["urls"])
+        return {}
     # -- SecretSpace 5.0 (DESIGN-PQC.md §14, V5Test): a world from before post-quantum ---------
     if name == "drop_pq_keys":         # {who}: the server holds no PQ keys for that account (4.14 never published)
         path = secretspace_server.AccountStore(SERVER["store"])._account_path(body["who"])
@@ -523,7 +649,6 @@ def gui_free(module):
 
 def start_control():
     """POST /<action> with a JSON body: one PC-side step, answered in JSON."""
-    import http.server
     lock = threading.Lock()
 
     class Control(http.server.BaseHTTPRequestHandler):
@@ -674,7 +799,7 @@ def main():
            "nora": {"username": "nora", "password": "nora's pass", "secret_key_text": made_nora.secret_key_text},
            "jill": {"username": "jill", "password": "jill's pass", "secret_key_text": made_jill.secret_key_text,
                     "phrase": made_jill.recovery_phrase},
-           "sign_up_code": TOKEN, "control": start_control()}
+           "sign_up_code": TOKEN, "control": start_control(), **start_relay()}
     lab_file = os.path.join(LAB, "lab.json")
     with open(lab_file, "w", encoding="utf-8") as f:
         json.dump(lab, f, indent=1, ensure_ascii=False)
@@ -683,7 +808,7 @@ def main():
     command = list(COMMAND)
     if command and os.path.isfile(os.path.join(ROOT, command[0])):
         command[0] = os.path.join(ROOT, command[0])
-    env = dict(os.environ, SECRETSPACE_LAB=lab_file)
+    env = dict(os.environ, SECRETSPACE_LAB=lab_file, SECRETSPACE_SWAP=swap_server.start_control())
     code = subprocess.call(command, cwd=ROOT, env=env) if command else 0
     if code != 0:
         print("the command failed:", code)

@@ -109,9 +109,10 @@ final class V5Tests: XCTestCase {
         }
 
         override func request(_ method: String, _ path: String, _ body: JSON? = nil,
-                              headers: [String: String] = [:]) throws -> JSON {
+                              headers: [String: String] = [:],
+                              signed: SignedBody? = nil) throws -> JSON {
             sent.append((method, path, body))
-            return try super.request(method, path, body, headers: headers)
+            return try super.request(method, path, body, headers: headers, signed: signed)
         }
 
         /// Every wrapped key sent, from any request.
@@ -282,6 +283,7 @@ final class V5Tests: XCTestCase {
         let files = try bare.sealedFiles()
         let body: JSON = .object([
             ("username", .string("iv5b3")), ("login_key", .string(ac.b64(bare.loginKey!))),
+            ("login_public", .string(try ac.loginPublicOf(bare.loginSeed!))),
             ("keyset", .string(files["keyset"]!)), ("recovery", .string(files["recovery"]!)),
             ("public_key", .string(ac.b64(try ac.publicKeyOf(bare.keyset)))),
             ("signing_key", .string(try bare.signingKey)),
@@ -291,7 +293,7 @@ final class V5Tests: XCTestCase {
         let server = try AccountServer(Lab.url, caFile: Lab.ca)
         try server.checkApi()
         assertThrows(SyncError.self) { try AccountSync.signUp(server, Lab.s("sign_up_code"), "iv5b3", body) }
-        assertThrows(LoginFailed.self) { try server.login("iv5b3", bare.loginKey!) }      // nothing was made
+        assertThrows(LoginFailed.self) { try server.login("iv5b3", bare.loginKey!, bare.loginSeed!) }      // nothing was made
     }
 
     func testKeysMissingOnTheServerArePublishedAtTheNextSync() throws {
@@ -315,27 +317,27 @@ final class V5Tests: XCTestCase {
         XCTAssertTrue(a.account.pqPublished)
     }
 
-    func testAServerOlderThan50IsRefused() throws {
+    func testAServerWithoutPqOnlyIsRefused() throws {
         try needLab()
         let a = try phone("iv5a6").open
         let e = assertThrows(SyncError.self) { try self.session(a, try Spy(hidePqOnly: true)) { _ in } }
-        XCTAssertTrue(errorText(e).contains("5.0.0 or newer"), errorText(e))
-        XCTAssertEqual(AccountServer.MIN_SERVER, "5.0.0")
+        XCTAssertTrue(errorText(e).contains("6.0.0 or newer"), errorText(e))
+        XCTAssertEqual(AccountServer.MIN_SERVER, "6.0.0")
     }
 
-    func testTheServerSaysPqOnlyAnd50AndRefusesAnOlderIphoneApp() throws {
+    func testTheServerSaysPqOnlyAnd60AndRefusesAnOlderIphoneApp() throws {
         try needLab()
         let server = try AccountServer(Lab.url, caFile: Lab.ca)
         let health = try server.health()
         XCTAssertTrue((health["features"]?.arrayValue ?? []).contains(.string("pq-only")))
-        XCTAssertEqual(health.obj("min_client")?.text("ios"), "5.0.0")
-        XCTAssertEqual(AppVersion.VERSION, "5.4.0")
-        // this app says ios/5.1.7 and is served; ios/0.4.0 is refused
+        XCTAssertEqual(health.obj("min_client")?.text("ios"), "6.0.0")
+        XCTAssertEqual(AppVersion.VERSION, "6.0.0")
+        // this app says ios/6.0.0 and is served; ios/5.4.0 is refused
         _ = try server.prelogin("iv5nobody")
         let e = assertThrows(SyncError.self) {
-            try server.request("GET", "/v2/prelogin/iv5nobody", headers: [AccountServer.CLIENT_HEADER: "ios/0.4.0"])
+            try server.request("GET", "/v2/prelogin/iv5nobody", headers: [AccountServer.CLIENT_HEADER: "ios/5.4.0"])
         }
-        XCTAssertTrue(errorText(e).contains("5.0.0 or newer"), errorText(e))
+        XCTAssertTrue(errorText(e).contains("6.0.0 or newer"), errorText(e))
     }
 
     // ===================================================================== 2. writes: only hybrid, always key_sig_pq; every batch sealed
@@ -896,7 +898,7 @@ final class V5Tests: XCTestCase {
         var e = assertThrows(SyncError.self) { try new.createOn(store, Lab.url, Lab.ca, Lab.s("sign_up_code")) }
         XCTAssertEqual(e?.message, ac.PQ_SIGN_UP_NEEDS_IOS)
         let server = try AccountServer(Lab.url, caFile: Lab.ca)
-        assertThrows(LoginFailed.self) { try server.login("iv5i2", try AccountCrypto.randomBytes(32)) }
+        assertThrows(LoginFailed.self) { try server.login("iv5i2", ac.randomBytes(32), ac.randomBytes(32)) }
         // made on the phone only instead: it works, and Settings -> Sync server says the same
         let solo = try new.createHere(store)
         let open = OpenAccount(solo)

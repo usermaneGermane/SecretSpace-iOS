@@ -57,8 +57,8 @@ func localAccount(phrase: String = ac.newRecoveryPhrase()) throws -> (AccountSto
     let keyset = ac.newKeyset()
     let secret = ac.newSecretKey()
     let salt = ac.randomBytes(16)
-    let (auk, login) = try ac.deriveAccountKeys("pw", secretKey: secret, username: "dana", salt: salt, passes: 1,
-                                                memoryKib: 64, lanes: 1)
+    let (auk, login, seed) = try ac.deriveAccountKeys("pw", secretKey: secret, username: "dana", salt: salt, passes: 1,
+                                                      memoryKib: 64, lanes: 1)
     let me: JSON = .object([
         ("personal_vault", .string(ac.newVaultId().hex)),
         ("public_key", .string(ac.b64(try ac.publicKeyOf(keyset)))),
@@ -66,7 +66,7 @@ func localAccount(phrase: String = ac.newRecoveryPhrase()) throws -> (AccountSto
                                              memoryKib: 64, lanes: 1))),
         ("recovery", .string(try ac.sealRecovery(phrase: phrase, username: "dana", keyset: keyset))),
     ])
-    let account = try store.adoptFromServer("dana", me, keyset, secret, login, "pw", .emptyObject)
+    let account = try store.adoptFromServer("dana", me, keyset, secret, login, seed, "pw", .emptyObject)
     try account.saveVault(Entries.emptyVault())
     let open = OpenAccount(try store.unlock("dana", "pw"))
     open.load()
