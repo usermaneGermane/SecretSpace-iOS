@@ -534,12 +534,18 @@ public enum AccountSync {
     /// here is marked for the user (`check_members`).
     public static func upgradeVaults(_ account: Account, _ server: AccountServer,
                                      _ local: [String: Obj]) throws -> [(String, Obj)] {
+        try upgradeVaults(account, server, Array(local.keys)) { try changeKey(account, server, $0, local[$0]!) }
+    }
+
+    /// ... with `change` giving one of the vaults `ids` its new key.
+    static func upgradeVaults(_ account: Account, _ server: AccountServer, _ ids: [String],
+                              _ change: (String) throws -> Obj) throws -> [(String, Obj)] {
         var done: [(String, Obj)] = []
         for vaultId in account.vaultIds() {
-            guard vaultId != account.personalId, let data = local[vaultId] else { continue }
+            guard vaultId != account.personalId, ids.contains(vaultId) else { continue }
             do {
                 if try !newKeyByItself(account, server, vaultId) { continue }
-                done.append((vaultId, try changeKey(account, server, vaultId, data)))
+                done.append((vaultId, try change(vaultId)))
             } catch is SyncError {
                 continue
             } catch is CryptoError {
@@ -608,7 +614,8 @@ public enum AccountSync {
                 try logIn(session, account, registerAgain: registerAgain)
             } catch is LoginFailed {
                 throw LoginFailed("The server did not accept this account's login. If the master password was changed " +
-                                  "on another device, sign in from the server again with the new password.")
+                                  "on another device, lock SecretSpace, enter the new password and choose " +
+                                  "\u{201C}Changed it on another device?\u{201D}.")
             }
             do { try account.noteLoginKnown(session.url) } catch {
                 session.logout()
@@ -928,16 +935,16 @@ public enum AccountSync {
                 record = account.vaultRecord(vaultId)
             }
             if record.flag("rename_pending") {
+                file = try account.vaultFile(vaultId)            // with the name it has by now
                 try server.renameVault(vaultId, try file.sealedName())
-                try account.markVault(vaultId, ("rename_pending", .bool(false)))
+                try account.renameTold(vaultId, file.name)
                 return
             }
             // an unreadable name changes nothing
             guard let name = try? AccountStore.cleanVaultName(try file.openName(there.text("name") ?? "")) else { return }
             if name != file.name {
                 do {
-                    try account.renameVault(vaultId, name, pending: false)
-                    changes.renamed.append((file.name, name))
+                    if try account.takeName(vaultId, name, from: file.name) { changes.renamed.append((file.name, name)) }
                 } catch is ValueError {
                     // taken here: keep this device's name
                 }
@@ -1028,6 +1035,13 @@ public enum AccountSync {
     public static func syncOnUnlock(_ account: Account) -> Bool { account.server != nil && account.info.flag("sync_on_unlock") }
 
     public static func setSyncOnUnlock(_ account: Account, _ on: Bool) throws { try account.setInfo("sync_on_unlock", .bool(on)) }
+
+    /// Settings -> Sync after every change (6.0.1): on this device, on until turned off (the PC's sync_after_change).
+    public static func syncAfterChange(_ account: Account) -> Bool {
+        account.server != nil && account.info["sync_after_change"]?.boolValue != false
+    }
+
+    public static func setSyncAfterChange(_ account: Account, _ on: Bool) throws { try account.setInfo("sync_after_change", .bool(on)) }
 
     /// Right after every unlock, whatever "Sync when I unlock" says (owner,
     /// 2026-11-30; the PC's check_membership): is this account still a member
@@ -1164,9 +1178,21 @@ public enum AccountSync {
     /// The new key goes only to members confirmed for this vault on this phone
     /// (`isConfirmed`); with anyone else staying it is not made at all:
     /// MembersNotConfirmed, or KeyChanged for keys other than the ones seen.
+    ///
+    /// A change saved here meanwhile stays: `keep` as in VaultSync.commit, and the vault goes under the new key as it
+    /// then is on this phone, not as `local` was. What is returned is what the server has.
     @discardableResult
     public static func changeKey(_ account: Account, _ server: AccountServer, _ vaultId: String, _ local: Obj,
                                  remove: [String] = []) throws -> Obj {
+        try changeKey(account, server, vaultId, local, remove: remove) { file, merged in
+            try file.save(merged)
+            return true
+        }
+    }
+
+    @discardableResult
+    static func changeKey(_ account: Account, _ server: AccountServer, _ vaultId: String, _ local: Obj,
+                          remove: [String] = [], keep: (VaultFile, Obj) throws -> Bool) throws -> Obj {
         if account.vaultRole(vaultId) != AccountStore.ROLE_OWNER { throw SyncError("Only an owner of this vault can do that.") }
         let sync = try VaultSync(account, server, vaultId)
         let result = try sync.prepare(local)
@@ -1174,7 +1200,7 @@ public enum AccountSync {
             throw SyncError("This vault has changes here and on the server that need your decision. Press Sync first, " +
                             "then try again.")
         }
-        let merged = try sync.commit(local)
+        let merged = Py.deepCopyObj(try sync.commit(local) { try keep(sync.file, $0) })
         if Entries.tooNew(merged) {
             throw SyncError("This vault was changed by a newer SecretSpace. Update SecretSpace, then try again.")
         }
@@ -1289,9 +1315,11 @@ public enum AccountSync {
     /// An account from before 6.0 hands in its login's public key here, unless
     /// this phone (or the caller: `loginKnown`) knows that the server has it:
     /// LoginForgotten, until the user says `registerAgain`.
+    ///
+    /// `vaults` false: only the account; its vaults are for the sync that follows (takeNewPassword).
     public static func signIn(_ store: AccountStore, _ url: String, _ caFile: String, _ username: String,
                               _ password: String, _ secretKeyText: String? = nil, registerAgain: Bool = false,
-                              loginKnown: Bool = false) throws -> SignedIn {
+                              loginKnown: Bool = false, vaults: Bool = true) throws -> SignedIn {
         let server = try AccountServer(url, caFile: caFile)
         try server.checkApi()
         let pre = try server.prelogin(username)
@@ -1362,7 +1390,7 @@ public enum AccountSync {
             data = fetched
         }
         // Its vaults and contacts here are damaged: the user decides about that first (Account.forgetNames).
-        if account.namesDamaged { return SignedIn(account: account, personal: data, changes: VaultChanges()) }
+        if account.namesDamaged || !vaults { return SignedIn(account: account, personal: data, changes: VaultChanges()) }
         // The account's other vaults come with it, so a new phone opens with everything.
         let changes = try reconcileVaults(account, server)
         for vaultId in try syncableVaults(account, server) {
@@ -1374,5 +1402,27 @@ public enum AccountSync {
             if stored.blob != nil { try file.saveBase(fetched, baseOrigin(server.url, stored.revision)) }
         }
         return SignedIn(account: account, personal: data, changes: changes)
+    }
+
+    /// An account that is on this phone, after its master password was changed on another device: the sign-in with the
+    /// address, the certificate and the name this phone has. The Secret Key is the one kept here, which the old
+    /// password opens (WrongOldPassword), or the one typed in. Nothing on this phone changes unless the server took
+    /// the new password; the vaults here stay as they are, with what was not synced yet.
+    public static func takeNewPassword(_ store: AccountStore, _ username: String, _ newPassword: String,
+                                       oldPassword: String, secretKeyText: String? = nil,
+                                       registerAgain: Bool = false) throws -> SignedIn {
+        guard let server = store.serverOf(username), let url = server.text("url") else {
+            throw SyncError("This account is not on a server.")
+        }
+        let typed = secretKeyText.map { !Py.strip($0).isEmpty } ?? false
+        let secret = typed ? try AccountCrypto.parseSecretKey(secretKeyText!)
+            : try store.secretUnder(oldPassword: oldPassword, username)
+        do {
+            return try signIn(store, url, server.text("ca_file") ?? "", username, newPassword,
+                              AccountCrypto.formatSecretKey(secret), registerAgain: registerAgain, vaults: false)
+        } catch is LoginFailed {
+            throw LoginFailed("Your server does not accept this new master password" + (typed ? " with this Secret Key" : "") +
+                              ". Nothing on this phone was changed.")
+        }
     }
 }

@@ -45,6 +45,11 @@ public final class LoginForgotten: SyncError, @unchecked Sendable {
                    "changed. Press Sync in the app: it says what that can mean and what you can do.")
     }
 }
+/// The account was locked while a sync that runs by itself was at it (AccountServer.stop). Nobody is told.
+public final class SyncStopped: SyncError, @unchecked Sendable {
+    public override var endsSync: Bool { true }
+    public init() { super.init("The sync was stopped. The next one goes on with it.") }
+}
 /// A signed request has to be made anew: its one-time number is too old or was used.
 public final class SignAgain: SyncError, @unchecked Sendable {}
 public final class KeyNotTrusted: SyncError, @unchecked Sendable {}
@@ -352,6 +357,20 @@ open class AccountServer {
     /// the session; anything sent about a vault drops its entry.
     var listedKept: [String: JSON] = [:]
     private var features: [String]? = nil
+    private let stopLock = NSLock()
+    private var stopAsked = false
+    private var stopped: Bool { stopLock.lock(); defer { stopLock.unlock() }; return stopAsked }
+
+    /// Ask it nothing more: the request that runs is dropped and every later one is SyncStopped. From any thread.
+    public func stop() {
+        stopLock.lock()
+        defer { stopLock.unlock() }
+        stopAsked = true
+        #if canImport(Security)
+        _session?.getAllTasks { $0.forEach { $0.cancel() } }
+        #endif
+    }
+
     private var trust: PinnedTrust? = nil
     private var trustLoaded = false
     private var pemPath: String? = nil
@@ -366,6 +385,8 @@ open class AccountServer {
         config.timeoutIntervalForResource = timeout * 3
         config.urlCache = nil
         let s = URLSession(configuration: config, delegate: trust ?? PinnedTrust([]), delegateQueue: nil)
+        stopLock.lock()
+        defer { stopLock.unlock() }
         _session = s
         return s
     }
@@ -536,8 +557,11 @@ open class AccountServer {
             // the next sync of it downloads.
             listedKept[vaultId] = nil
         }
+        if stopped { throw SyncStopped() }
         do {
             return try exchange(method, path, body, headers: headers, signed: signed)
+        } catch let e where stopped {
+            throw e is SyncStopped ? e : SyncStopped()          // whatever it says, it was cut off
         } catch let e as LoginFailed {
             guard let again = relogin, !token.isEmpty, !Self.NO_RELOGIN.contains(where: { path.hasPrefix($0) }),
                   !(method == "POST" && path == "/v2/accounts") else { throw e }
