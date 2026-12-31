@@ -24,6 +24,10 @@ public final class EntryForm {
     public private(set) var totpShown = false
     /// The vault a new entry goes to.
     public var target: String
+    /// Save was tapped and has not ended.
+    private var saving = false
+    /// The fields as the form opened with them.
+    private let opened: [String: String]
 
     public init(_ model: AppModel, vaultId: String, entryId: String?) {
         let entry = entryId.flatMap { model.open?.find(vaultId, $0) }
@@ -38,6 +42,7 @@ public final class EntryForm {
         savedTotp = AppModel.trim(Py.text(entry, "totp"))
         totpTyped = savedTotp.isEmpty
         target = vaultId
+        opened = Dictionary(uniqueKeysWithValues: ["site", "username", "password", "url", "totp", "notes"].map { ($0, Py.text(entry, $0)) })
     }
 
     public var isNew: Bool { entryId == nil }
@@ -91,24 +96,34 @@ public final class EntryForm {
     public var strength: (String, Double) { Passwords.strength(password) }
 
     public func canSave(_ model: AppModel) -> Bool {
-        !AppModel.trim(site).isEmpty && totpProblem.isEmpty && urlProblem.isEmpty && model.busy == nil
+        !AppModel.trim(site).isEmpty && totpProblem.isEmpty && urlProblem.isEmpty && model.canChange && !saving
     }
 
     /// Where Back goes.
     public var back: Screen { entryId.map { .entry(vaultId: vaultId, entryId: $0) } ?? .vault }
 
+    /// The form closes once it is saved; if that fails it stays, with what was typed. Of an entry that is there only
+    /// the fields that were changed are written: a sync may have brought new ones for the others since.
     public func save(_ model: AppModel) {
         let s = AppModel.trim(site), u = AppModel.trim(username), t = AppModel.trim(totp)
         let address = cleanUrl, pw = password, n = notes
+        let form = model.screen
+        saving = true
+        func closed(_ next: Screen) -> (Bool) -> Void {
+            { saved in
+                self.saving = false
+                if saved && model.open != nil && model.screen == form { model.screen = next }
+            }
+        }
         if let entryId {
             let vaultId = self.vaultId
-            model.change { _ = try $0.edit(vaultId, entryId, [("site", s), ("username", u), ("password", pw), ("url", address),
-                                                              ("totp", t), ("notes", n)]) }
-            model.screen = .entry(vaultId: vaultId, entryId: entryId)
+            let typed = ["site": site, "username": username, "password": password, "url": url, "totp": totp, "notes": notes]
+            let fields: [(String, String?)] = [("site", s), ("username", u), ("password", pw), ("url", address), ("totp", t), ("notes", n)]
+                .filter { typed[$0.0] != opened[$0.0] }
+            model.change(done: closed(.entry(vaultId: vaultId, entryId: entryId))) { _ = try $0.edit(vaultId, entryId, fields) }
         } else {
             let target = self.target
-            model.change { try $0.add(target, s, u, pw, notes: n, totp: t, url: address) }
-            model.screen = .vault
+            model.change(done: closed(.vault)) { try $0.add(target, s, u, pw, notes: n, totp: t, url: address) }
         }
     }
 

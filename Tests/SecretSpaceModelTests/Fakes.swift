@@ -25,6 +25,24 @@ final class TestWorker: Worker {
 
     func ui(_ job: () -> Void) { job() }
 
+    /// What waits for its time; nothing of it happens unless the test lets time pass.
+    private var timers: [(at: Double, job: () -> Void)] = []
+    private var time = 0.0
+    var waiting: Int { timers.count }
+
+    func after(_ seconds: Double, _ job: @escaping () -> Void) { timers.append((time + seconds, job)) }
+
+    /// Time goes by: what falls due runs, in order, and so does what comes of it.
+    func pass(_ seconds: Double) {
+        let until = time + seconds
+        while let next = timers.enumerated().filter({ $0.element.at <= until }).min(by: { $0.element.at < $1.element.at }) {
+            timers.remove(at: next.offset)
+            time = max(time, next.element.at)
+            next.element.job()
+        }
+        time = until
+    }
+
     /// Run the oldest waiting job; false when none waits.
     @discardableResult
     func step() -> Bool {

@@ -335,7 +335,7 @@ extension AppModel {
 
     public func checkSignatures(_ rows: [OpenAccount.ActivityRow], _ vaultId: String? = nil) {
         let names = unknownSigners(rows, vaultId)
-        change("Asking the server for their keys…") { try $0.fetchKeys(names) }
+        change("Asking the server for their keys…", alone: true) { try $0.fetchKeys(names) }
     }
 
     /// Owners of a vault on the server see its Server log.

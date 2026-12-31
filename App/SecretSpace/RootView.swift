@@ -22,7 +22,7 @@ struct RootView: View {
                     if let busy = model.busy, model.screen != .vault { BusyLine(text: busy) }
                 }
         }
-        .dialogHost()
+        .dialogHost { model.dialogOpen = $0 }
         .overlay {
             // An http:// address of another machine, on any screen that takes one: nothing is sent before "Continue".
             if model.plainHttp != nil {
@@ -46,6 +46,7 @@ struct RootView: View {
         }
         .overlay { if let detail = model.serverAway { ServerAwayDialog(model: model, detail: detail) } }
         .overlay { if let trouble = model.syncTrouble { SyncTroubleDialog(model: model, trouble: trouble) } }
+        .overlay { if let ask = model.logOutAsk { LogOutAnywayDialog(model: model, ask: ask) } }
     }
 
     @ViewBuilder private var screen: some View {
@@ -158,6 +159,28 @@ struct SyncTroubleDialog: View {
         } buttons: {
             QuietButton("Close") { model.syncTroubleRead() }
             MainButton("Try again") { model.syncTroubleAgain() }
+        }
+    }
+}
+
+/// Logging out would lose something, or nobody can tell: why, what, and the way back as the one that is offered first.
+struct LogOutAnywayDialog: View {
+    let model: AppModel
+    let ask: LogOutAsk
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.logOutAnywayTitle, dismiss: { model.logOutCancel() }) {
+            VStack(alignment: .leading, spacing: Sp.m) {
+                ForEach(ask.why, id: \.self) { line in
+                    Text(line).font(Typo.body).foregroundStyle(look.text).fixedSize(horizontal: false, vertical: true)
+                }
+                Text(AppModel.lostText(ask)).font(Typo.body).foregroundStyle(ask.lost.isEmpty ? look.muted : look.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } buttons: {
+            DangerButton(AppModel.logOutAnywayButton) { model.logOutAnyway() }
+            MainButton("Cancel") { model.logOutCancel() }
         }
     }
 }

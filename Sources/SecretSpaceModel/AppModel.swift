@@ -124,7 +124,7 @@ public final class AppModel {
     public private(set) var open: OpenAccount? = nil
     public var screen: Screen = .welcome
     public var vaultId: String? = nil
-    public private(set) var busy: String? = nil
+    public internal(set) var busy: String? = nil
     public var message: String? = nil
     public private(set) var question: Question? = nil
     public private(set) var creating: Creating? = nil
@@ -162,6 +162,22 @@ public final class AppModel {
     @ObservationIgnored public var away = false
     /// True while the membership check after an unlock runs: no Sync press runs alongside.
     @ObservationIgnored public private(set) var checking = false
+    /// Syncs that run by themselves (AutoSync.swift).
+    public internal(set) var notSynced: NotSynced? = nil
+    @ObservationIgnored let auto = AutoSync()
+    /// One at a time for all that must not run beside a sync: the syncs, the membership check, whatever else asks the
+    /// server for this account, and an unlock. Held by worker threads only.
+    @ObservationIgnored let gate = NSRecursiveLock()
+    /// Changes being saved while a sync the user started runs (`change`).
+    @ObservationIgnored private var saves = 0
+    /// A dialog of a screen's own is up (the views say so): no sync starts by itself.
+    @ObservationIgnored public var dialogOpen = false
+    /// Settings → Log out: what would be lost, for the user to decide (LogOut.swift).
+    public internal(set) var logOutAsk: LogOutAsk? = nil
+    /// The account whose master password was just refused on the lock screen (OtherDevice.swift).
+    public internal(set) var refusedPassword: String? = nil
+    /// The server refused the new master password with the Secret Key this phone has: the dialog offers to type the key.
+    public internal(set) var askNewKey = false
     /// Told of each question as it is asked (the screen shows `question` anyway; the tests answer here).
     @ObservationIgnored public var questionAsked: ((Question) -> Void)? = nil
 
@@ -199,17 +215,22 @@ public final class AppModel {
     /// One thing at a time: with the account open, what is asked for meanwhile is refused in words.
     /// `again` does the same once more, now registering the login again; asked first when the server has forgotten
     /// it (LoginForgotten). Without it that is a message like any other.
-    public func run(_ what: String, again: (() -> Void)? = nil, _ work: @escaping () throws -> Void) {
-        if let busy {
+    /// `alone`: it waits for a sync that runs by itself. False for what stays on this phone, which need not wait.
+    public func run(_ what: String, again: (() -> Void)? = nil, alone: Bool = true, _ work: @escaping () throws -> Void) {
+        if let busy = busy ?? (saves > 0 ? Self.SAVING : nil) {
             if open != nil { say(Self.stillRunning(busy)) }
             return
         }
         busy = what
         let account = open
         services.worker.background {
+            if alone { self.gate.lock() }
+            defer { if alone { self.gate.unlock() } }
             var failure: String? = nil
             var away = false, forgotten = false
-            do { try work() } catch is LoginForgotten where again != nil {
+            do { try work() } catch is SyncStopped {
+                // locked meanwhile: nobody is told
+            } catch is LoginForgotten where again != nil {
                 forgotten = true
             } catch {
                 failure = errorText(error)
@@ -314,7 +335,7 @@ public final class AppModel {
 
     public func saveKit(_ url: URL) {
         guard let c = creating else { return }
-        run("Saving the Emergency Kit…") {
+        run("Saving the Emergency Kit…", alone: false) {
             try self.services.files.write(url, Data(c.made.emergencyKitText(c.url).utf8))
             self.ui { self.say("Emergency Kit saved — print it or keep it offline") }
         }
@@ -387,6 +408,10 @@ public final class AppModel {
                 self.ui { onNeedsKit() }
                 throw e
             } catch let e as CryptoError {
+                self.ui {
+                    self.refusedPassword = username
+                    self.askNewKey = false
+                }
                 let now = try self.lockout.recordFailure(username)
                 throw AppError((e.message.isEmpty ? "Wrong master password or Secret Key." : e.message) +
                                (now > 0 ? " Wait \(now) seconds before the next try." : ""))
@@ -415,7 +440,7 @@ public final class AppModel {
     /// must not be enough. Face ID does not count, as on the PC.
     func withMasterPassword(_ password: String, _ work: @escaping (OpenAccount) throws -> Void) {
         guard let open else { return }
-        run("Checking…") {
+        run("Checking…", alone: false) {
             if !open.account.checkPassword(password) { throw AppError("That is not the master password.") }
             try work(open)
         }
@@ -527,7 +552,7 @@ public final class AppModel {
 
     /// Write `text` to a file the user picked (an Emergency Kit).
     public func saveText(_ url: URL, _ text: String, done: String) {
-        run("Saving…") {
+        run(Self.SAVING, alone: false) {
             try self.services.files.write(url, Data(text.utf8))
             self.ui { self.say(done) }
         }
@@ -603,6 +628,8 @@ public final class AppModel {
         }
         ui {
             self.open = account
+            self.refusedPassword = nil
+            self.askNewKey = false
             self.namesNotice = damaged
             self.vaultId = account.account.personalId
             self.screen = .vault
@@ -613,7 +640,7 @@ public final class AppModel {
         if damaged { return }                          // the dialog says it; nothing syncs until it is settled
         if !reading && AccountSync.syncOnUnlock(account.account) {
             // As on the PC: by itself after the unlock; questions wait until Sync is pressed.
-            ui { self.busy = "Syncing…" }
+            ui { self.busy = Self.SYNCING }
             do {
                 let report = try account.sync { _, _ in nil }
                 ui {
@@ -634,12 +661,18 @@ public final class AppModel {
             } catch is ServerUnreachable {
                 // Nobody pressed Sync: the account's line says it, no message at every unlock away from home.
                 ui { if self.open === account { self.offline = true } }
+                willTryAgain(account)
             } catch {
-                ui { self.say("Sync did not run: \(errorText(error))") }
+                ui {
+                    if self.open === account { self.noteLogin(error) }
+                    self.say("Sync did not run: \(errorText(error))")
+                }
             }
         } else if account.account.server != nil {
             // Always, setting or not (owner, 2026-11-30): a vault this account was removed from goes now.
             checkMembership(account)
+            // What an earlier sync could not send any more goes now, once.
+            ui { self.syncSoon() }
         }
     }
 
@@ -657,6 +690,8 @@ public final class AppModel {
         }
         if !start { return }
         services.worker.background {
+            self.gate.lock()
+            defer { self.gate.unlock() }
             do {
                 let removed = try account.checkMembership()
                 self.ui {
@@ -672,13 +707,28 @@ public final class AppModel {
             } catch is ServerUnreachable {
                 self.ui { if self.open === account { self.offline = true } }     // the account's line says it
             } catch {
-                // the login refused: the vaults stay until the server answers
+                // the login refused: the vaults stay until the server answers, and no sync by itself tries again
+                let waits = account.hasUnsynced
+                self.ui {
+                    if self.open !== account { return }
+                    self.noteLogin(error)
+                    if waits { self.sayRefused() }
+                }
             }
             self.ui { self.checking = false }
         }
     }
 
     public func lock() {
+        // A sync by itself or the check after the unlock ends here, or the next unlock would wait for it. One the user
+        // started goes on to its end as always.
+        if auto.running || checking { open?.stopSync() }
+        auto.reset()
+        notSynced = nil
+        logOutAsk = nil
+        dialogOpen = false
+        refusedPassword = nil
+        askNewKey = false
         question?.answer(nil)
         question = nil
         newPhrase = nil
@@ -699,6 +749,7 @@ public final class AppModel {
     /// The app left the screen (scenePhase: background).
     public func wentAway() {
         leftAt = services.clock.uptime
+        syncBeforeLeaving()
     }
 
     /// The app is in front again (scenePhase: active).
@@ -717,17 +768,55 @@ public final class AppModel {
         // Back in front: whatever picker or prompt was open is closed now, so the next leaving counts.
         away = false
         clipboard.expireIfDue()
+        if notSynced == .willTryAgain { syncSoon() }        // perhaps on the server's network again
         changed()               // what other apps changed meanwhile is shown again
     }
 
     // ------------------------------------------------------------------ changing
     /// A change to the open account, on a worker thread; the lists are drawn
     /// again after. `work` runs off the main thread: what it changes in the
-    /// model goes through `ui`.
-    public func change(_ what: String = "Saving…", _ work: @escaping (OpenAccount) throws -> Void) {
+    /// model goes through `ui`. It may run beside a sync, which takes it along
+    /// or leaves it for the next one (OpenAccount), and never waits for one;
+    /// `alone`: it asks the server itself, so it does. `done(saved)` on the
+    /// main thread. A sync follows by itself (syncSoon).
+    public func change(_ what: String = AppModel.SAVING, alone: Bool = false, done: @escaping (Bool) -> Void = { _ in },
+                       _ work: @escaping (OpenAccount) throws -> Void) {
         guard let account = open else { return }
-        run(what) { try work(account) }
+        let save = {
+            do { try work(account) } catch {
+                self.ui { done(false) }
+                throw error
+            }
+            self.ui {
+                done(true)
+                if self.open === account {
+                    self.syncSoon()
+                    self.sayRefused()
+                }
+            }
+        }
+        let beside = busy == Self.SYNCING || (busy == nil && saves > 0)
+        if alone || !beside {
+            let refused = busy != nil || saves > 0
+            run(what, alone: alone, save)               // which says so when it is
+            if refused { done(false) }
+            return
+        }
+        // The user pressed Sync, and goes on working.
+        saves += 1
+        services.worker.background {
+            var failure: String? = nil
+            do { try save() } catch { failure = errorText(error) }
+            self.ui {
+                if let failure { self.message = failure }
+                self.saves -= 1
+                self.changed()
+            }
+        }
     }
+
+    /// May something be saved now? Also while a sync runs.
+    public var canChange: Bool { busy == nil || busy == Self.SYNCING }
 
     public func sync() { syncAll() }
 
@@ -735,7 +824,7 @@ public final class AppModel {
         guard let account = open else { return }
         if account.account.server == nil { return say("This account is not on a server.") }
         if checking { return say("A sync is already running") }
-        run("Syncing…", again: { self.syncAll(registerAgain: true) }) {
+        run(Self.SYNCING, again: { self.syncAll(registerAgain: true) }) {
             do {
                 let text = try self.syncNow(account, registerAgain: registerAgain)
                 // not over the lock screen, nor beside the dialog that says it all
@@ -746,6 +835,7 @@ public final class AppModel {
                     self.offline = true
                     self.serverAway = "\(e.url)\n\(e.detail)"
                 }
+                self.willTryAgain(account)
             }
         }
     }
@@ -757,20 +847,32 @@ public final class AppModel {
         if registerAgain { question.again() } else if open != nil { say(LoginQuestion.notSynced) }
     }
 
-    /// One Sync of every vault; what it did, in lines. Conflicts are asked in `question`. On the worker thread.
-    func syncNow(_ account: OpenAccount, registerAgain: Bool = false) throws -> String {
-        let report = try account.sync(registerAgain: registerAgain) { name, result in
+    /// One Sync of every vault. Conflicts are asked in `question`. On the worker thread.
+    func syncAsking(_ account: OpenAccount, registerAgain: Bool = false) throws -> OpenAccount.SyncReport {
+        func ask(_ name: String, _ result: Merge.Result) -> [String: String]? {
             let asked = Question(name, result)
-            self.ui {
+            ui {
                 // Locked while the sync ran: left for the next Sync, nothing is shown over the lock screen.
                 if self.open !== account { return asked.answer(nil) }
                 self.question = asked
                 self.questionAsked?(asked)
             }
             let answer = asked.wait()
-            self.ui { if self.question === asked { self.question = nil } }
+            ui { if self.question === asked { self.question = nil } }
             return answer
         }
+        let report: OpenAccount.SyncReport
+        do { report = try account.sync(registerAgain: registerAgain, ask) } catch {
+            ui { if self.open === account { self.noteLogin(error) } }
+            throw error
+        }
+        ui { if self.open === account { self.noteLogin(nil) } }
+        return report
+    }
+
+    /// ... and what it did, in lines.
+    func syncNow(_ account: OpenAccount, registerAgain: Bool = false) throws -> String {
+        let report = try syncAsking(account, registerAgain: registerAgain)
         var lines: [String] = []
         ui {
             if self.open === account { self.synced(account, report) }
@@ -847,7 +949,7 @@ public final class AppModel {
             let outcome = try AccountSync.connect(account.account, address, ca, code, registerAgain: registerAgain)
             self.ui {
                 self.screen = .vault
-                self.busy = "Syncing…"
+                self.busy = Self.SYNCING
             }
             let first = outcome == "created" ? "Account created on the server"
                 : editing ? "Sync settings changed" : "Connected to the server"
@@ -882,7 +984,11 @@ public final class AppModel {
         guard let account = open else { return }
         run("Saving…") {
             try account.account.setServer(nil)
-            self.ui { self.say("This phone no longer syncs the account. The server's copy is kept.") }
+            self.ui {
+                self.auto.reset()
+                self.notSynced = nil
+                self.say("This phone no longer syncs the account. The server's copy is kept.")
+            }
         }
     }
 
@@ -908,21 +1014,34 @@ public final class AppModel {
     }
 
     // ------------------------------------------------------------------ the account
-    /// Settings → Remove this account from this phone, the master password typed. True when it went.
+    /// Settings → Remove this account from this phone, the master password typed. True when it went. For an account on
+    /// this phone only: one on a server is logged out of (LogOut.swift), which looks first at what is only here.
     @discardableResult
     public func removeAccount(password: String) -> Bool {
-        guard let account = open?.account else { return false }
+        guard let account = open?.account, account.server == nil else { return false }
         if !account.checkPassword(password) {
             say("That is not the master password.")
             return false
         }
-        let name = account.username
+        forgetHere(account.username)
+        return true
+    }
+
+    /// Everything this phone has of the open account goes. On the main thread. False when its files could not be
+    /// removed, which is said.
+    @discardableResult
+    func forgetHere(_ name: String) -> Bool {
         biometrics.turnOff(name)
         lock()
         settings.setLastSynced(name, nil)
-        do { try store.deleteAccount(name) } catch { say(errorText(error)) }
+        try? lockout.reset(name)
+        var gone = true
+        do { try store.deleteAccount(name) } catch {
+            say(errorText(error))
+            gone = false
+        }
         home()
-        return true
+        return gone
     }
 
     // ------------------------------------------------------------------ the server's admin page

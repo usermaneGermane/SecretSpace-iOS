@@ -6,10 +6,11 @@ import SecretSpaceUI
 
 /// Settings (Android's SettingsScreen): the account and its fingerprint, the
 /// master password, the sync server, security, appearance, updates, the
-/// archive, and removing the account from this phone.
+/// archive, and logging out (or removing an account that is on this phone only).
 struct SettingsScreen: View {
     let model: AppModel
     @State private var removing = false
+    @State private var loggingOut = false
     @State private var password = ""
     @Environment(\.look) private var look
 
@@ -55,8 +56,19 @@ struct SettingsScreen: View {
                             }
                         }
                     }
-                    Gap(Sp.l)
-                    QuietButton("Remove this account from this phone", danger: true) { password = ""; removing = true }
+                    if account.server != nil {
+                        Gap(Sp.m)
+                        Card {
+                            SectionLabel("This device")
+                            Text(AppModel.logOutTitle).font(Typo.bodyBold).foregroundStyle(look.text)
+                            Muted(model.logOutText())
+                            Gap(Sp.s)
+                            QuietButton(AppModel.logOutButton, danger: true) { loggingOut = true }.disabled(model.busy != nil)
+                        }
+                    } else {
+                        Gap(Sp.l)
+                        QuietButton("Remove this account from this phone", danger: true) { password = ""; removing = true }
+                    }
                     Gap(Sp.l)
                     Muted("SecretSpace for iPhone \(AppVersion.VERSION)", Typo.caption)
                 }
@@ -64,7 +76,7 @@ struct SettingsScreen: View {
             .dialog(removing) {
                 if removing {
                     DialogBox("Remove “\(account.username)” from this phone?", dismiss: { removing = false }) {
-                        Text(model.removeAccountText()).font(Typo.body).foregroundStyle(look.muted)
+                        Text(AppModel.removeAccountText).font(Typo.body).foregroundStyle(look.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         Gap(Sp.s)
                         Field("Master password", text: $password, secret: true)
@@ -74,6 +86,46 @@ struct SettingsScreen: View {
                     }
                 }
             }
+            .dialog(loggingOut) { if loggingOut { LogOutDialog(model: model) { loggingOut = false } } }
+        }
+    }
+}
+
+/// "Log out of this device": what it does, the master password, and the way back in confirmed (or saved here first).
+private struct LogOutDialog: View {
+    let model: AppModel
+    let dismiss: () -> Void
+    @State private var password = ""
+    @State private var hasKit = false
+    @State private var kit: (name: String, text: String)? = nil
+    @State private var saving = false
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.logOutTitle, dismiss: dismiss) {
+            Text(AppModel.logOutDialogText).font(Typo.body).foregroundStyle(look.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Gap(Sp.s)
+            Field("Master password", text: $password, secret: true)
+            CheckRow(AppModel.logOutKitBox, checked: $hasKit)
+            LinkButton("Save my Emergency Kit…") {
+                model.accountKit(password: password) { made in
+                    kit = made
+                    model.away = true
+                    saving = true
+                }
+            }
+            .disabled(password.isEmpty || model.busy != nil)
+        } buttons: {
+            QuietButton("Cancel", action: dismiss)
+            DangerButton("Log out") { model.logOut(password: password, right: dismiss) }
+                .disabled(password.isEmpty || !hasKit || model.busy != nil)
+        }
+        .fileExporter(isPresented: $saving, document: TextFile(kit?.text ?? ""), contentType: .plainText,
+                      defaultFilename: kit?.name ?? "SecretSpace Emergency Kit.txt") { result in
+            model.away = false
+            kit = nil
+            if case .success = result { model.say("Emergency Kit saved — print it or keep it offline") }
         }
     }
 }
@@ -93,6 +145,8 @@ private struct ServerSettings: View {
                 Gap(Sp.s)
                 SwitchRow("Sync when I unlock", detail: "On this phone. Questions wait until you press Sync.",
                           on: Binding(get: { model.syncOnUnlock }, set: { model.setSyncOnUnlock($0) }))
+                SwitchRow(AppModel.syncAfterChangeTitle, detail: AppModel.syncAfterChangeNote,
+                          on: Binding(get: { model.syncAfterChange }, set: { model.setSyncAfterChange($0) }))
                 Gap(Sp.s)
                 QuietButton("Change address or certificate…") { model.screen = .connect }
                 Gap(Sp.s)

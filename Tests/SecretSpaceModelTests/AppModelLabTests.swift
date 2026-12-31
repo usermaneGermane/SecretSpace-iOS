@@ -182,7 +182,7 @@ final class AppModelLabTests: XCTestCase {
         m.message = nil
         m.screen = .settings
         XCTAssertNil(m.message)
-        m.change { _ in XCTFail("nothing else runs beside a sync") }
+        m.readImport(file("x", named: "x.csv"), vaultId: m.vaultId!, vaultName: "Personal") { _ in XCTFail("no import beside a sync") }
         XCTAssertEqual(m.message, "“Syncing…” is still running. Try again when it is done.")
 
         // Members, opened meanwhile: its list comes after the sync, and is asked for once.
@@ -275,6 +275,7 @@ final class AppModelLabTests: XCTestCase {
 
         // SEC-63: "Sync when I unlock" away from home says it in the line only ...
         m.setSyncOnUnlock(true)
+        m.setSyncAfterChange(false)         // or it would say "Not synced yet": nothing is agreed with this address
         m.lock()
         m.message = nil
         m.unlock(username: "nora", password: "nora's pass", kit: nil)
@@ -295,7 +296,10 @@ final class AppModelLabTests: XCTestCase {
         m.sync()
         m.lock()
         XCTAssertFalse(m.offline)
-        XCTAssertTrue(m.unlockedAndRemoved("nora's pass"))
+        m.unlock(username: "nora", password: "nora's pass", kit: nil)
+        XCTAssertFalse(m.removeAccount(password: "nora's pass"), "an account on a server is logged out of instead")
+        m.logOut(password: "nora's pass")
+        XCTAssertNil(m.open, m.logOutAsk?.why.joined(separator: "; ") ?? m.message ?? "")
         XCTAssertNil(phone.settings.string("synced:nora"), "nothing about a removed account stays")
     }
 
@@ -541,12 +545,5 @@ final class AppModelLabTests: XCTestCase {
         third.model.signIn(url: Lab.url, certificate: Lab.certificate, username: "jill", password: "jill's third pass",
                            kit: newKit)
         XCTAssertNotNil(third.model.open, third.model.message ?? "")
-    }
-}
-
-private extension AppModel {
-    func unlockedAndRemoved(_ password: String) -> Bool {
-        unlock(username: "nora", password: password, kit: nil)
-        return removeAccount(password: password)
     }
 }

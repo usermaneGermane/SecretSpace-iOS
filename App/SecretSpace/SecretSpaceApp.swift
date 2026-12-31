@@ -54,6 +54,7 @@ final class BackgroundTimeWorker: Worker {
     }
 
     func ui(_ job: () -> Void) { inner.ui(job) }
+    func after(_ seconds: Double, _ job: @escaping () -> Void) { inner.after(seconds, job) }
 }
 
 /// SecretSpace for iPhone (Android's SecretSpaceApp and MainActivity): one

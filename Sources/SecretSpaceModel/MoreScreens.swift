@@ -111,9 +111,14 @@ extension AppModel {
         }
     }
 
-    /// "Synced 14:05", "Offline · synced 14:05" or "On this phone only".
+    /// "Not synced yet" (a sync by itself did not get through), "Synced 14:05", "Offline · synced 14:05" or "On this phone only".
     public var whereText: String {
         guard let account = open?.account, account.server != nil else { return "On this phone only" }
+        switch notSynced {
+        case .willTryAgain?: return "Not synced yet, will try again"
+        case .waits?: return "Not synced yet"
+        case nil: break
+        }
         return Times.synced(settings.lastSynced(account.username), offline: offline,
                             now: Date(timeIntervalSince1970: services.clock.now))
     }
@@ -122,6 +127,8 @@ extension AppModel {
     func synced(_ account: OpenAccount, _ report: OpenAccount.SyncReport? = nil) {
         offline = false
         if let report, !report.leftForLater.isEmpty || !report.tooNew.isEmpty || !report.failed.isEmpty { return }
+        notSynced = nil
+        auto.said = nil
         settings.setLastSynced(account.account.username, UTC.stamp(services.clock.now))
     }
 
@@ -154,10 +161,8 @@ extension AppModel {
         "Changes go both ways each time you sync." + (open?.account.serverVersion.map { "\nSecretSpace Server \($0)" } ?? "")
     }
 
-    public func removeAccountText() -> String {
-        open?.account.server == nil ? "This account is on this phone only: removing it deletes all its passwords for good."
-            : "The account stays on the server and your other devices. Changes not yet synced are lost."
-    }
+    /// Before an account that is on this phone only is removed (one on a server: LogOut.swift).
+    public static let removeAccountText = "This account is on this phone only: removing it deletes all its passwords for good."
 
     /// The Face ID switch's line: why it cannot be used, or what it does.
     public var biometricsNote: String {
@@ -268,7 +273,7 @@ extension AppModel {
     /// Import into a vault (the PC's Import → CSV or JSON): read the file
     /// picked, see what is new; `ask` gets the plan when there is something to add.
     public func readImport(_ url: URL, vaultId: String, vaultName: String, _ ask: @escaping (ImportAsk) -> Void) {
-        run("Reading the file…") {
+        run("Reading the file…", alone: false) {
             guard let open = self.open else { return }
             let name: String, parsed: Importers.Result
             do {
