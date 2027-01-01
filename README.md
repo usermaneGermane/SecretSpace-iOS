@@ -53,6 +53,30 @@ It will open the same accounts and vaults as the apps for
 with [SecretSpace Server](https://github.com/usermaneGermane/SecretSpace-Server-Linux)
 on your own network.
 
+## New in 6.0.1: syncs by itself
+
+- **Sync after every change.** A second after you add, edit, archive, restore,
+  delete, move or import something, the app syncs by itself, quietly: only the
+  time in *Synced 07:31* moves. It never asks anything; a question waits until
+  you press **Sync**. It is on for every account on a server. Turn it off, on
+  this phone, under **Settings → Sync server → Sync after every change**.
+- **When the server can't be reached** no message pops up. The line under the
+  account's name says *Not synced yet, will try again*, and the app tries again
+  every five minutes while it is open and unlocked, and after the next unlock.
+- **Nothing you save during a sync is lost.** Until now an entry saved in the
+  very moment in which a sync wrote the vault could be. You can also go on
+  adding and changing entries while a sync runs.
+- **Log out of this device** takes the place of *Remove this account from this
+  phone* for an account on a server. It syncs first. If something is, or may
+  be, on this phone only, it says what would be lost and asks. An account that
+  is on this phone only is removed as before.
+- **“Changed it on another device?”** appears on the lock screen after a wrong
+  master password, for an account on a server. The new master password with the
+  old one, or with the Secret Key, brings the phone up to date. Changes that
+  were not synced yet stay.
+
+The server stays as it is: SecretSpace Server 6.0.0 or newer.
+
 ## New in 6.0.0: a login for one server only
 
 **Update the server and every device.** SecretSpace 6.0 syncs only with
@@ -96,7 +120,7 @@ phone does not store it: it is made anew at every unlock, with Face ID too.
   which servers have it. Should one of them say later that it has none,
   SecretSpace does not send it again and asks you. The honest cause is a
   backup from before 6.0 that the admin put back. **Register again** then
-  sends it once more. A sync that runs by itself, such as the one at unlock,
+  sends it once more. A sync that runs by itself, at unlock or after a change,
   only says so; press Sync to get the question.
 - **“This server does not know the address you use”** is the server's own
   message: it is behind a reverse proxy whose address its admin has not
@@ -322,7 +346,7 @@ iPhone has:
   it as a wrong password.
 - AutoFill (the full build) reads the device key through the App Group. It
   never changes how the Secret Key is kept.
-- Removing the account from the phone deletes its device key.
+- Logging out, or removing the account from the phone, deletes its device key.
 
 A backup or copy made **before** the change still holds the old record, and
 updating does not change that copy: there the master password alone still
@@ -707,7 +731,10 @@ sync's question, a new account and a recovery on their way, the lock after
 time away, the delay after wrong master passwords. After an unlock it runs
 the membership check (a vault this account was removed from goes at once)
 or, with "Sync when I unlock", a full sync whose questions wait for Sync;
-while the check runs, Sync answers "A sync is already running". Next to it,
+while the check runs, Sync answers "A sync is already running". A second
+after a change it syncs by itself (`AutoSync`). `LogOut` syncs, looks at what
+is on this phone only and then removes the account here; `OtherDevice` takes
+over a master password changed on another device. Next to it,
 what each screen decides: the list and its search, order and "All vaults"
 (`VaultListing`), an entry and its 2FA code behind the master password, the
 form for a new or changed entry (`EntryForm`), the generator, earlier
@@ -850,6 +877,11 @@ tested on Linux without a Mac or phone.
   a new account on the server, the unlock with its membership check or sync,
   Sync's questions, sharing, the master password and recovery, each step
   through `AppModel` as the screens call it.
+- **No change is ever lost (6.0.1).** `LostEditTests` saves entries at every
+  step of a sync, and from a second thread; `UnsyncedTests` checks what counts
+  as not on the server yet; `AutoSyncTests` and `LogOutTests` run the sync
+  after a change, the log out and the new master password against the lab
+  server.
 - **The login of 6.0**: what is signed is checked against
   `login-vectors.json`, which every app and the server share.
   `LoginServerTests` moves accounts from a real 5.4 server to 6.0 and tries

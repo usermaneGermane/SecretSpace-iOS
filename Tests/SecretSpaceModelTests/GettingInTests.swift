@@ -186,7 +186,7 @@ final class GettingInTests: XCTestCase {
         let phone = Phone("remove")
         makeLocalAccount(phone)
         let m = phone.model
-        XCTAssertEqual(m.removeAccountText(), "This account is on this phone only: removing it deletes all its passwords for good.")
+        XCTAssertEqual(AppModel.removeAccountText, "This account is on this phone only: removing it deletes all its passwords for good.")
         XCTAssertFalse(m.removeAccount(password: "nope"))
         XCTAssertEqual(m.message, "That is not the master password.")
         XCTAssertNotNil(m.open)

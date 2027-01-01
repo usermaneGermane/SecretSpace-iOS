@@ -2,6 +2,20 @@
 
 Every released version of SecretSpace-iOS, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-iOS/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
+## [6.0.1](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v6.0.1) - 2027-01-01
+
+**SecretSpace for iPhone 6.0.1:** syncs by itself.
+
+- **Sync after every change.** A second after you add, edit, archive, restore, delete, move or import something, the app syncs by itself, quietly. It never asks anything; a question waits until you press **Sync**. It is on for every account on a server; turn it off under *Settings → Sync server*.
+- **When the server can't be reached** no message pops up. The line under the account's name says *Not synced yet, will try again*, and the app tries again every five minutes while it is open and unlocked, and after the next unlock.
+- **Nothing you save during a sync is lost.** Until now an entry saved in the very moment in which a sync wrote the vault could be. You can also go on adding and changing entries while a sync runs.
+- **Log out of this device** takes the place of *Remove this account from this phone* for an account on a server. It syncs first, and if something is or may be on this phone only, it says what would be lost and asks.
+- **“Changed it on another device?”** on the lock screen, after a wrong master password: the new master password with the old one, or with the Secret Key, brings the phone up to date. Changes that were not synced yet stay.
+
+No change to the vault format, its encryption or the server.
+
+**Works with** SecretSpace server 6.0.0 and newer, and every 6.x app.
+
 ## [6.0.0](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v6.0.0) - 2026-12-30
 
 **SecretSpace for iPhone 6.0.0:** a login for one server only.

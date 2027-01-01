@@ -743,10 +743,14 @@ extension View {
         }
     }
 
-    /// Where the dialogs of `.dialog` are drawn: once, at the root.
-    public func dialogHost() -> some View {
+    /// Where the dialogs of `.dialog` are drawn: once, at the root. `shown`: told whether one is up.
+    public func dialogHost(shown: @escaping (Bool) -> Void = { _ in }) -> some View {
         overlayPreferenceValue(DialogKey.self) { slot in
-            if let slot { slot.view }
+            ZStack {
+                Color.clear.frame(width: 0, height: 0).allowsHitTesting(false)
+                    .onChange(of: slot != nil, initial: true) { _, up in shown(up) }
+                if let slot { slot.view }
+            }
         }
     }
 }

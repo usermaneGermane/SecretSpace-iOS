@@ -149,7 +149,7 @@ extension AppModel {
     /// The 2FA code is hidden until asked for, and every Show asks for the
     /// master password (the PC, owner 2026-11-06). `shown()` when it was right.
     public func checkToShowCode(password: String, shown: @escaping () -> Void) {
-        run("Checking…") {
+        run("Checking…", alone: false) {
             let ok = self.open?.account.checkPassword(password) == true
             self.ui { if ok { shown() } else { self.say("That is not the master password.") } }
         }
@@ -289,7 +289,7 @@ extension AppModel {
 
     public func putVaultBack(_ vaultId: String, _ name: String) {
         goneRead(vaultId)
-        change("Saving…") { o in
+        change(alone: true) { o in
             let id = try o.putVaultBack(vaultId)
             let onServer = o.account.server != nil
             self.ui {
@@ -330,7 +330,7 @@ extension AppModel {
     /// As on the PC: the master password confirms it.
     public func deleteVault(_ vaultId: String, _ name: String, password: String) {
         let leaving = leaves(vaultId)
-        change(leaving ? "Leaving…" : "Deleting…") { o in
+        change(leaving ? "Leaving…" : "Deleting…", alone: true) { o in
             if !o.account.checkPassword(password) {
                 return self.ui { self.say("That is not the master password. Nothing was deleted.") }
             }

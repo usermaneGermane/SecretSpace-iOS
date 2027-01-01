@@ -61,6 +61,7 @@ struct UnlockScreen: View {
     @State private var password = ""
     @State private var needsKit = false
     @State private var kit = ""
+    @State private var otherDevice = false
     @Environment(\.look) private var look
 
     init(model: AppModel, username: String) {
@@ -97,6 +98,11 @@ struct UnlockScreen: View {
                 model.unlock(username: chosen, password: password, kit: kit.isEmpty ? nil : kit) { needsKit = true }
             }
             .disabled(model.busy != nil || password.isEmpty)
+            // After a wrong master password, for an account on a server: it may have been changed elsewhere.
+            if model.otherDeviceServer(chosen) != nil {
+                LinkButton(AppModel.otherDeviceButton, muted: true) { otherDevice = true }.disabled(model.busy != nil)
+                    .frame(maxWidth: .infinity)
+            }
             // Only when pressed: with several accounts the phone cannot know which one is meant.
             if biometric {
                 Gap(Sp.s)
@@ -111,6 +117,48 @@ struct UnlockScreen: View {
                 Spacer(minLength: 0)
                 LinkButton("Sign in from a server") { model.screen = .signIn }
             }
+        }
+        .dialog(otherDevice) {
+            if otherDevice, let server = model.otherDeviceServer(chosen) {
+                OtherDeviceDialog(model: model, username: chosen, server: server) { otherDevice = false }
+            }
+        }
+    }
+}
+
+/// "Changed it on another device?": the new master password, and what opens the Secret Key kept here -- the old one --
+/// or the Secret Key itself.
+private struct OtherDeviceDialog: View {
+    let model: AppModel
+    let username: String, server: String
+    let dismiss: () -> Void
+    @State private var new = ""
+    @State private var old = ""
+    @State private var kit = ""
+    @State private var withKit = false
+    @Environment(\.look) private var look
+
+    var body: some View {
+        DialogBox(AppModel.otherDeviceTitle, dismiss: dismiss) {
+            Text(AppModel.otherDeviceText(server)).font(Typo.body).foregroundStyle(look.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Gap(Sp.s)
+            Field("New master password", text: $new, secret: true)
+            if model.askNewKey {
+                // The key kept here may be the one from before a recovery: the old password alone would never do then.
+                if !withKit { Field("Old master password", text: $old, secret: true) }
+                Field("Secret Key (Emergency Kit)", text: $kit, supporting: AppModel.otherDeviceNewKeyNote, mono: true, uppercase: true)
+            } else if withKit {
+                Field("Secret Key (Emergency Kit)", text: $kit, supporting: AppModel.otherDeviceKeyNote, mono: true, uppercase: true)
+                LinkButton("Enter the old master password instead", muted: true) { withKit = false; kit = "" }
+            } else {
+                Field("Old master password", text: $old, secret: true)
+                LinkButton("Enter the Secret Key instead", muted: true) { withKit = true; old = "" }
+            }
+        } buttons: {
+            QuietButton("Cancel", action: dismiss)
+            MainButton("Unlock") { model.takeNewPassword(username: username, new: new, old: old, kit: kit, done: dismiss) }
+                .disabled(model.busy != nil || !AppModel.canTakeNewPassword(new: new, old: old, kit: kit))
         }
     }
 }

@@ -8,7 +8,11 @@ public final class ReadOnlyVault: SecretSpaceError, @unchecked Sendable {}
 /// the vault's signed change log and written at once, a reader's vault and a
 /// newer app's left alone, and Sync with its questions.
 ///
-/// Not thread-safe: the app calls it from one thread (or one at a time).
+/// A sync may run on one thread while the user goes on reading and changing
+/// on another (6.0.1): every change is made and written in one step
+/// (Account.locked), and a sync puts a merged vault in place only of the very
+/// one it merged (`replace`), so no change is ever written over. Two syncs
+/// never run at once: the caller sees to that.
 public final class OpenAccount {
     /// As many lines of a vault's change log as the PC's Activity shows.
     public static let ACTIVITY_SHOWN = 200
@@ -22,8 +26,12 @@ public final class OpenAccount {
     public static let PQ_CLASSIC = "classic"
 
     public let account: Account
-    /// Each vault's data by id, in the order they were read.
-    public private(set) var data: [String: Obj] = [:]
+    /// Each vault's data by id. A vault that is here is never changed in place: a change puts another object there.
+    public private(set) var data: [String: Obj] {
+        get { account.locked { held } }
+        set { account.locked { held = newValue } }
+    }
+    private var held: [String: Obj] = [:]
 
     public init(_ account: Account) { self.account = account }
 
@@ -39,21 +47,49 @@ public final class OpenAccount {
     /// Read every vault from disk; returns the names of those that could not be read.
     @discardableResult
     public func load() -> [String] {
-        data.removeAll()
-        var unreadable: [String] = []
-        for id in account.vaultIds() {
-            guard let file = try? account.vaultFile(id) else { continue }
-            do {
-                data[id] = file.hasFile ? try file.load() : Entries.emptyVault()
-            } catch {
-                unreadable.append(file.name)
-            }
+        account.locked {
+            data.removeAll()
+            return takeNew()
         }
-        return unreadable
     }
 
+    /// The vaults that are on this phone and not in memory yet; those that are gone go from memory. What is in memory
+    /// is what is on disk (`change`). Returns the names of those that could not be read.
+    @discardableResult
+    private func takeNew() -> [String] {
+        account.locked {
+            var unreadable: [String] = []
+            let ids = account.vaultIds()
+            data = data.filter { ids.contains($0.key) }
+            for id in ids where data[id] == nil {
+                guard let file = try? account.vaultFile(id) else { continue }
+                do {
+                    data[id] = file.hasFile ? try file.load() : Entries.emptyVault()
+                } catch {
+                    unreadable.append(file.name)
+                }
+            }
+            return unreadable
+        }
+    }
+
+    /// A sync's result for a vault, in place of the one it was made from (`merged`, the object `data` held). False,
+    /// and nothing written, when the user has changed the vault since: the sync takes it as it is now.
+    private func replace(_ id: String, _ file: VaultFile, _ merged: Obj, with new: Obj) throws -> Bool {
+        try account.locked {
+            guard data[id] === merged else { return false }
+            try file.save(new)
+            data[id] = new
+            return true
+        }
+    }
+
+    /// How often a vault that is being changed all the time is taken up again before it is left for the next sync.
+    private static let TRIES = 10
+
     public func vaults() -> [VaultInfo] {
-        account.vaultIds().filter { data[$0] != nil }.compactMap { id in
+        let data = data
+        return account.vaultIds().filter { data[$0] != nil }.compactMap { id in
             guard let file = try? account.vaultFile(id) else { return nil }
             let needs = Entries.neededVersion(data[id]!)
             return VaultInfo(id: id, name: file.name, role: account.vaultRole(id), canWrite: account.canWrite(id),
@@ -118,6 +154,10 @@ public final class OpenAccount {
     /// and ReadOnlyVault raised, for a vault this account may only read.
     @discardableResult
     public func change<T>(_ vaultId: String, _ change: (Obj) throws -> T) throws -> T {
+        try account.locked { try changeNow(vaultId, change) }
+    }
+
+    private func changeNow<T>(_ vaultId: String, _ change: (Obj) throws -> T) throws -> T {
         let file = try account.vaultFile(vaultId)
         if !account.canWrite(vaultId) {
             throw ReadOnlyVault(account.needsNewerApp(vaultId)
@@ -173,25 +213,29 @@ public final class OpenAccount {
         if !account.canWrite(toId) {
             throw ReadOnlyVault("\u{201C}\(try account.vaultFile(toId).name)\u{201D} is shared with you for reading only.")
         }
-        var moved: Obj? = nil
-        try change(fromId) { source in
-            guard let current = self.data[toId] else { return }
-            let target = Py.deepCopyObj(current)
-            moved = Entries.move(source, target, entryId, toId)
-            if moved == nil { return }
-            try self.change(toId) { t in t.clear(); t.putAll(target) }
+        return try account.locked {
+            var moved: Obj? = nil
+            try change(fromId) { source in
+                guard let current = self.data[toId] else { return }
+                let target = Py.deepCopyObj(current)
+                moved = Entries.move(source, target, entryId, toId)
+                if moved == nil { return }
+                try self.change(toId) { t in t.clear(); t.putAll(target) }
+            }
+            try finishMoves()
+            return moved
         }
-        try finishMoves()
-        return moved
     }
 
     // ------------------------------------------------------------------ the vaults (the PC's Vaults window)
     /// A new, empty vault on this phone; the next Sync puts it on the server.
     @discardableResult
     public func createVault(_ name: String) throws -> String {
-        let made = try account.createVault(name)
-        data[made.hex] = try made.load()
-        return made.hex
+        try account.locked {
+            let made = try account.createVault(name)
+            data[made.hex] = try made.load()
+            return made.hex
+        }
     }
 
     /// The owner's new name for a vault; told to the server at the next Sync.
@@ -212,10 +256,14 @@ public final class OpenAccount {
     /// account was removed from go now, not at the next Sync. Their names.
     @discardableResult
     public func checkMembership() throws -> [String] {
-        let removed = try AccountSync.checkMembership(account)
+        let server = try talkTo(try AccountSync.serverFor(account))
+        defer { account.locked { talkingTo = nil } }
+        let removed = try AccountSync.checkMembership(account, server)
         if !removed.isEmpty {
-            let kept = Set(account.vaultIds())
-            data = data.filter { kept.contains($0.key) }
+            account.locked {
+                let kept = Set(account.vaultIds())
+                data = data.filter { kept.contains($0.key) }
+            }
         }
         return removed
     }
@@ -224,12 +272,14 @@ public final class OpenAccount {
     /// when the server has another vault with the old one.
     @discardableResult
     public func putVaultBack(_ vaultId: String) throws -> String {
-        let id = try AccountSync.putVaultBack(account, vaultId)
-        if id != vaultId {
-            data[vaultId] = nil
-            data[id] = try account.vaultFile(id).load()
+        try account.locked {
+            let id = try AccountSync.putVaultBack(account, vaultId)
+            if id != vaultId {
+                data[vaultId] = nil
+                data[id] = try account.vaultFile(id).load()
+            }
+            return id
         }
-        return id
     }
 
     // ------------------------------------------------------------------ sharing (the PC's Members window)
@@ -297,9 +347,21 @@ public final class OpenAccount {
 
     /// A new key for the vault, taking `remove` out in the same step; the vault is synced first.
     public func changeKey(_ vaultId: String, remove: [String] = []) throws {
-        guard let local = data[vaultId] else { throw NotFoundError("That vault is not open.") }
-        data[vaultId] = try AccountSync.sharing(account) {
-            try AccountSync.changeKey(account, $0, vaultId, local, remove: remove)
+        try AccountSync.sharing(account) { _ = try newKey($0, vaultId, remove: remove) }
+    }
+
+    /// AccountSync.changeKey on the vault as it is here, which stays in step with whatever the user does meanwhile.
+    private func newKey(_ server: AccountServer, _ vaultId: String, remove: [String] = []) throws -> Obj {
+        for _ in 1..<Self.TRIES {
+            do { return try newKeyOnce(server, vaultId, remove: remove) } catch is ChangedMeanwhile {}
+        }
+        return try newKeyOnce(server, vaultId, remove: remove)
+    }
+
+    private func newKeyOnce(_ server: AccountServer, _ vaultId: String, remove: [String]) throws -> Obj {
+        guard let shown = data[vaultId] else { throw NotFoundError("That vault is not open.") }
+        return try AccountSync.changeKey(account, server, vaultId, Py.deepCopyObj(shown), remove: remove) {
+            try replace(vaultId, $0, shown, with: $1)
         }
     }
 
@@ -496,6 +558,10 @@ public final class OpenAccount {
     /// Archived entries past each vault's keep-for limit go; returns how many.
     @discardableResult
     public func autoPurge(now: Date = Date()) throws -> Int {
+        try account.locked { try purgeOld(now) }
+    }
+
+    private func purgeOld(_ now: Date) throws -> Int {
         var total = 0
         for id in account.vaultIds() where data[id] != nil {
             let days = purgeDays(id)
@@ -514,7 +580,9 @@ public final class OpenAccount {
 
     /// moves.arrived_in + settle: originals whose copy is on the server (or on disk) go.
     @discardableResult
-    public func finishMoves() throws -> [String] {
+    public func finishMoves() throws -> [String] { try account.locked { try settleMoves() } }
+
+    private func settleMoves() throws -> [String] {
         var synced: [String: [Any?]] = [:]
         func arrived(_ vaultId: String?, _ entryId: String?) -> Bool {
             guard let vaultId, data[vaultId] != nil else { return false }
@@ -559,6 +627,8 @@ public final class OpenAccount {
     /// When one has conflicts, `decide(vault name, result)` is asked for a
     /// choice per conflict id (Merge.KEEP_*), or nil to leave that vault for
     /// the next Sync. Runs off the main thread; `decide` may wait for the user.
+    /// The user may change any vault meanwhile: such a change is merged in, or
+    /// is there for the next sync, and never lost.
     /// A vault with an error of its own is left alone and named in `failed`,
     /// and the others go on; no server or no login ends the sync.
     /// One login and one server object (one URLSession: its connection is
@@ -568,7 +638,9 @@ public final class OpenAccount {
     public func sync(server given: AccountServer? = nil, registerAgain: Bool = false,
                      _ decide: (String, Merge.Result) throws -> [String: String]?) throws -> SyncReport {
         let report = SyncReport()
-        let server = try AccountSync.loggedIn(account, given, registerAgain: registerAgain)
+        let server = try talkTo(try given ?? AccountSync.serverFor(account))
+        defer { account.locked { talkingTo = nil } }
+        _ = try AccountSync.loggedIn(account, server, registerAgain: registerAgain)
         defer { server.logout() }
         let list = try AccountSync.reconcileVaults(account, server, keepGoing: true)
         report.vaultList = list
@@ -578,7 +650,7 @@ public final class OpenAccount {
             try AccountSync.syncableVaults(account, server).filter { id in !report.failed.contains { $0.id == id } }
         }
         var queue = try syncable()
-        load()
+        takeNew()
         var movesDone = false
         while true {
             if queue.isEmpty && !movesDone {
@@ -588,7 +660,7 @@ public final class OpenAccount {
             }
             if queue.isEmpty { break }
             let id = queue.removeFirst()
-            do { try syncOne(server, id, decide, report, retry: true) } catch let e as SyncError where !e.endsSync {
+            do { try syncOne(server, id, decide, report) } catch let e as SyncError where !e.endsSync {
                 report.failed.append(.init(id: id, name: try account.vaultFile(id).name, reason: messageOf(e)))
             }
         }
@@ -615,42 +687,155 @@ public final class OpenAccount {
         if waiting.isEmpty || !account.pqReady { return }
         let done: [(String, Obj)]
         do {
-            done = try AccountSync.upgradeVaults(account, server, Dictionary(uniqueKeysWithValues: waiting.map { ($0, data[$0]!) }))
+            done = try AccountSync.upgradeVaults(account, server, waiting) { try newKey(server, $0) }
         } catch is SyncError {
             return                                      // never stops a sync; the next one tries again
         }
-        for (id, merged) in done {
-            data[id] = merged
-            report.upgraded.append(try account.vaultFile(id).name)
+        for (id, _) in done { report.upgraded.append(try account.vaultFile(id).name) }
+    }
+
+    /// The choices the user made for a vault, and which versions they saw.
+    private struct Decided {
+        let about: String
+        let choices: [String: String]
+
+        /// The same conflicts, between the same versions?
+        static func about(_ result: Merge.Result) -> String {
+            Py.dumps(PyList(result.conflicts.map { PyList([$0.id, $0.kind, $0.local, $0.remote]) }), sortKeys: true)
         }
     }
 
     private func syncOne(_ server: AccountServer, _ id: String, _ decide: (String, Merge.Result) throws -> [String: String]?,
-                         _ report: SyncReport, retry: Bool) throws {
+                         _ report: SyncReport) throws {
+        var decided: Decided? = nil
+        var refused = false
+        for _ in 0..<Self.TRIES {
+            do { return try syncOnce(server, id, decide, report, &decided) } catch let e as Conflict409 {
+                if refused { throw e }
+                refused = true                          // the server moved on: merge again
+            } catch is ChangedMeanwhile {
+                // The user did: merge again, with what they just saved.
+            }
+        }
+        report.leftForLater.append(try account.vaultFile(id).name)
+    }
+
+    private func syncOnce(_ server: AccountServer, _ id: String, _ decide: (String, Merge.Result) throws -> [String: String]?,
+                          _ report: SyncReport, _ decided: inout Decided?) throws {
         let session = try VaultSync(account, server, id)
         let name = session.file.name
         do {
-            guard let local = data[id] else {
+            guard let shown = data[id] else {
                 throw SyncError("The vault on this phone cannot be read. Nothing was changed.")
             }
+            let local = Py.deepCopyObj(shown)
             let result = try session.prepare(local)
-            if !session.hasWork() { return }
+            if !session.hasWork() {
+                try session.settleBase(local)
+                return
+            }
             var choices: [String: String]? = nil
             if !result.conflicts.isEmpty {
-                guard let decided = try decide(name, result) else {
-                    report.leftForLater.append(name)
-                    return
+                // Asked once, not again because the vault was changed elsewhere meanwhile.
+                let about = Decided.about(result)
+                if decided?.about != about {
+                    guard let chosen = try decide(name, result) else {
+                        report.leftForLater.append(name)
+                        return
+                    }
+                    decided = Decided(about: about, choices: chosen)
                 }
-                choices = decided
+                choices = decided?.choices
             }
-            data[id] = try session.commit(local, choices)
+            try session.commit(local, choices) { try replace(id, session.file, shown, with: $0) }
             if result.pulled > 0 || !result.conflicts.isEmpty { report.changes.append("\(name): \(result.summary())") }
             if !account.canWrite(id) && result.needsPush { report.readOnly.append(name) }
-        } catch let e as Conflict409 {
-            if !retry { throw e }
-            try syncOne(server, id, decide, report, retry: false)      // the server moved on: merge again
         } catch is NeedsNewerApp {
             report.tooNew.append(name)
         }
     }
+
+    /// The server a sync is talking to now (`stopSync`).
+    private var talkingTo: AccountServer? = nil
+    private var stopped = false
+
+    private func talkTo(_ server: AccountServer) throws -> AccountServer {
+        try account.locked {
+            if stopped { throw SyncStopped() }
+            talkingTo = server
+            return server
+        }
+    }
+
+    /// The account was locked: a sync that is still at it ends now, with SyncStopped, instead of waiting for a server
+    /// that may not answer. Cut off anywhere it leaves everything whole; the next one goes on.
+    public func stopSync() {
+        account.locked {
+            stopped = true
+            return talkingTo
+        }?.stop()
+    }
+
+    // ------------------------------------------------------------------ what is not on the server yet
+    /// One vault that differs from what this phone and the server last agreed on.
+    public struct Unsynced: Equatable {
+        public enum Why: Equatable {
+            /// Changes the next sync sends.
+            case changes
+            /// Not on the server at all, until the next sync puts it there.
+            case newVault
+            /// Not on the server, and no sync puts it there: gone from it, never taken, or this phone does not sync
+            /// such a vault (before iOS 26).
+            case hereOnly
+            /// Changes no sync can send: the vault may only be read.
+            case readOnly
+            /// It cannot be read here, so nobody can tell.
+            case unknown
+        }
+        public let id: String
+        public let name: String
+        public let why: Why
+        /// How many entries are different here (all of them for a vault that is not on the server); nil: not known. 0
+        /// when only something else is: the vault's name, its settings, its change log.
+        public let entries: Int?
+
+        /// Would a sync see to it?
+        public var goesWithSync: Bool { why == .changes || why == .newVault }
+    }
+
+    /// The vaults with something the account's server does not have, judged by the last agreed state on disk and not by
+    /// any note of a change (6.0.1). Whatever cannot be judged is in the list. Empty for an account without a server.
+    public func unsynced() -> [Unsynced] {
+        guard let url = account.server?.text("url") else { return [] }
+        var found: [Unsynced] = account.vaultIds().compactMap { id in
+            // Memory and base as they belong together: not half before and half after a step of a sync.
+            account.locked {
+                guard let file = try? account.vaultFile(id) else { return Unsynced(id: id, name: "?", why: .unknown, entries: nil) }
+                guard let mine = data[id] else { return Unsynced(id: id, name: file.name, why: .unknown, entries: nil) }
+                let record = account.vaultRecord(id)
+                let all = Entries.accountsOf(mine), syncs = file.personal || AccountCrypto.pqAvailable
+                if !file.personal && (record.flag("gone_from_server") || !record.flag("on_server")) {
+                    let gone = record.flag("gone_from_server")
+                    return Unsynced(id: id, name: file.name, why: gone || !syncs ? .hereOnly : .newVault, entries: all.count)
+                }
+                if file.isBase(mine, on: url) {
+                    return record.flag("rename_pending") ? Unsynced(id: id, name: file.name, why: syncs ? .changes : .hereOnly, entries: 0) : nil
+                }
+                let base = file.loadBase().flatMap { Servers.baseMatches($0, url, Int.max) ? $0 : nil }
+                func byId(_ vault: Obj?) -> [String: String] {
+                    Dictionary(Entries.accountsOf(vault ?? Entries.emptyVault()).map { (Py.text($0, "id"), Py.dumps($0, sortKeys: true)) },
+                               uniquingKeysWith: { a, _ in a })
+                }
+                let here = byId(mine), there = byId(base)
+                let different = Set(here.keys).union(there.keys).filter { here[$0] != there[$0] }.count
+                return Unsynced(id: id, name: file.name, why: !file.canWrite ? .readOnly : syncs ? .changes : .hereOnly,
+                                entries: different)
+            }
+        }
+        if account.namesDamaged { found.append(Unsynced(id: "", name: "", why: .unknown, entries: nil)) }
+        return found
+    }
+
+    /// Is there anything a sync would send?
+    public var hasUnsynced: Bool { unsynced().contains { $0.goesWithSync } }
 }

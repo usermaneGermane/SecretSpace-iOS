@@ -14,9 +14,11 @@ import SecretSpaceCore
 /// `ui`: on the main thread, waiting for it -- every change to the model's
 /// state from a background job goes through it, so SwiftUI sees the model
 /// change on the main thread only (Kotlin's withContext(Dispatchers.Main)).
+/// `after`: on the main thread too, once `seconds` have passed.
 public protocol Worker: AnyObject {
     func background(_ job: @escaping () -> Void)
     func ui(_ job: () -> Void)
+    func after(_ seconds: Double, _ job: @escaping () -> Void)
 }
 
 /// The app's: Grand Central Dispatch.
@@ -29,6 +31,10 @@ public final class DispatchWorker: Worker {
 
     public func ui(_ job: () -> Void) {
         if Thread.isMainThread { job() } else { DispatchQueue.main.sync(execute: job) }
+    }
+
+    public func after(_ seconds: Double, _ job: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: job)
     }
 }
 

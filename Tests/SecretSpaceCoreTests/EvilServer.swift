@@ -52,6 +52,9 @@ final class EvilServer: AccountServer {
     var answers: [String: JSON] = [:]
     var sent: [(method: String, path: String, body: JSON?)] = []
     var onCreate: ((String) -> Void)? = nil
+    /// What happens on the phone while a request is on its way, and while its answer is.
+    var before: ((_ method: String, _ path: String) throws -> Void)? = nil
+    var after: ((_ method: String, _ path: String) throws -> Void)? = nil
 
     init(_ open: OpenAccount) throws {
         account = open.account
@@ -104,8 +107,27 @@ final class EvilServer: AccountServer {
         return .object(out)
     }
 
+    /// Another device changes a vault on the server.
+    func elsewhere(_ id: String, _ change: (Obj) throws -> Void) throws {
+        let file = try account.vaultFile(id)
+        let data = try vaults[id]!.blob.map { try file.decrypt($0) } ?? Entries.emptyVault()
+        try change(data)
+        vaults[id]!.blob = try file.encryptForServer(data)
+        vaults[id]!.revision += 1
+    }
+
+    /// What the server holds of a vault.
+    func holds(_ id: String) throws -> Obj { try account.vaultFile(id).decrypt(vaults[id]!.blob!) }
+
     override func exchange(_ method: String, _ path: String, _ body: JSON? = nil, headers: [String: String] = [:],
                            signed: SignedBody? = nil) throws -> JSON {
+        try before?(method, path)
+        let reply = try answer(method, path, body)
+        try after?(method, path)
+        return reply
+    }
+
+    private func answer(_ method: String, _ path: String, _ body: JSON?) throws -> JSON {
         sent.append((method, path, body))
         let parts = path.split(separator: "/").map(String.init)
         if path == "/health" {

@@ -99,6 +99,14 @@ public enum Servers {
     }
 }
 
+/// The user changed the vault while a sync was at work on it: nothing was written over the change. Whoever called
+/// takes the vault as it is now and starts with it again.
+final class ChangedMeanwhile: SyncError, @unchecked Sendable {
+    init(vault name: String) {
+        super.init("\u{201C}\(name)\u{201D} was changed while the sync was open. Your change is kept: try again.")
+    }
+}
+
 /// One sync of one vault of an account, in two halves either side of the
 /// user (the PC's account_sync.AccountSync): `prepare` pulls and merges,
 /// `commit` folds in the user's choices, saves, pushes and records the base.
@@ -113,6 +121,8 @@ public final class VaultSync {
     /// Set by prepare() when the vault was in step and not downloaded.
     public private(set) var skipped = false
     private var fingerprint: String? = nil
+    /// The server's copy, kept for the base of a vault this account may only read.
+    private var theirs: Obj? = nil
     private var remoteLog: [Obj] = []
     private var logIn = false
     private var logOut = false
@@ -196,10 +206,8 @@ public final class VaultSync {
               Servers.same(url, session.url), let agreedAt = origin["revision"] as? Int, agreedAt == revision else {
             return nil
         }
-        let agreed = base.copy()
-        agreed.remove(Disk.BASE_ORIGIN_KEY)
-        if Py.dumps(agreed, sortKeys: true) != Py.dumps(local, sortKeys: true) { return nil }
-        return (revision, agreed)
+        let agreed = VaultFile.agreed(base)
+        return VaultFile.same(agreed, local) ? (revision, agreed) : nil
     }
 
     /// prepare() from the server's copy (`remote`, nil when the server has
@@ -209,6 +217,7 @@ public final class VaultSync {
         let blobThere = remote != nil
         self.revision = revision
         fingerprint = Self.fingerprint(local)
+        theirs = file.canWrite ? nil : remote.map { Py.deepCopyObj($0) }
         firstPush = !blobThere
         let remote = remote ?? Entries.emptyVault()
         // The rules for the base: none when the server is empty, and none if
@@ -282,8 +291,18 @@ public final class VaultSync {
             ((logOut || reformat || sealsOut || sealDue) && file.canWrite)
     }
 
+    /// Puts the merged vault on this phone in place of the one that was merged, or answers false and leaves
+    /// everything as it is when that is no longer the vault here (OpenAccount.replace).
+    typealias Keep = (_ merged: Obj) throws -> Bool
+
     @discardableResult
     public func commit(_ local: Obj, _ choices: [String: String]? = nil) throws -> Obj {
+        try commit(local, choices) { try self.file.save($0); return true }
+    }
+
+    /// ChangedMeanwhile, with nothing written or sent, when `keep` says no.
+    @discardableResult
+    func commit(_ local: Obj, _ choices: [String: String]? = nil, keep: Keep) throws -> Obj {
         guard let r = result else { throw SyncError("Nothing prepared to commit.") }
         if Self.fingerprint(local) != fingerprint {
             throw SyncError("The vault changed while the sync was open. Press Sync again to merge the newer version.")
@@ -296,12 +315,25 @@ public final class VaultSync {
         let sealed = seal(local, merged, log)
         // Saved here first, then pushed: if the network fails in between, this
         // phone holds the merge and the next sync pushes it.
-        try file.save(merged)
+        // The app shows what was saved, and may change the vault again, while the push still runs: the push and the
+        // base get a copy of their own. The base is what the server has, so such a change is new to the next sync.
+        let shown = Py.deepCopyObj(merged)
+        if try !keep(shown) { throw ChangedMeanwhile(vault: file.name) }
         if (r.needsPush || firstPush || logOut || reformat || sealsOut || sealed) && file.canWrite {
             revision = try server!.putVault(file.hex, try file.encryptForServer(merged), revision)
         }
-        try file.saveBase(merged, baseOrigin(server!.url, revision))
-        return merged
+        // What a reader has of their own (from before they were one) never got to the server: the base does not say so.
+        let agreed = r.needsPush || logOut ? theirs ?? merged : merged
+        try file.saveBase(agreed, baseOrigin(server!.url, revision))
+        return shown
+    }
+
+    /// After a prepare() that found nothing to do: both sides hold the same, so it is the base. One is missing or
+    /// behind when a sync was cut off after its push, and the vault would count as not synced for ever.
+    func settleBase(_ local: Obj) throws {
+        guard let r = result, !skipped, !hasWork(), !r.needsPush, !logOut, !sealsOut, let server,
+              !file.isBase(local, on: server.url) else { return }
+        try file.saveBase(local, baseOrigin(server.url, revision))
     }
 
     public func close() { server?.logout() }
