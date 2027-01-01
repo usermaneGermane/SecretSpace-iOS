@@ -2,7 +2,7 @@
 
 Every released version of SecretSpace-iOS, newest first. Built from the [GitHub releases](https://github.com/usermaneGermane/SecretSpace-iOS/releases). Download, install and checksum notes are left out: they are on each release page. Pre-releases (test versions) are marked.
 
-## [6.0.1](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v6.0.1) - 2026-12-31
+## [6.0.1](https://github.com/usermaneGermane/SecretSpace-iOS/releases/tag/v6.0.1) - 2027-01-01
 
 **SecretSpace for iPhone 6.0.1:** syncs by itself.
 
